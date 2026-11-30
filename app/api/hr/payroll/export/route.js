@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireMenu } from '@/lib/hr-access';
 import { supabase } from '@/lib/supabase';
-import { isValidPeriod } from '@/lib/payroll';
+import { isValidPayrollPeriod, parsePayrollPeriod } from '@/lib/payroll';
 
 /**
  * GET /api/hr/payroll/export?period=YYYY-MM&format=bank|pnd1|sso
@@ -14,11 +14,18 @@ export async function GET(request) {
   const url = new URL(request.url);
   const period = url.searchParams.get('period') || new Date().toISOString().slice(0, 7);
   const format = url.searchParams.get('format') || 'bank';
-  if (!isValidPeriod(period) || !['bank', 'pnd1', 'sso'].includes(format)) {
-    return NextResponse.json({ error: 'กรุณาระบุงวด YYYY-MM และรูปแบบไฟล์ให้ถูกต้อง' }, { status: 400 });
+  const parsed = parsePayrollPeriod(period);
+  if (!isValidPayrollPeriod(period) || !parsed || !['bank', 'pnd1', 'sso'].includes(format)) {
+    return NextResponse.json({ error: 'กรุณาระบุงวด YYYY-MM (หรือ YYYY-MM-1 / YYYY-MM-2) และรูปแบบไฟล์ให้ถูกต้อง' }, { status: 400 });
   }
-  let slipQuery = supabase.from('payroll_slips').select('*').eq('period', period);
-  if (format !== 'bank') slipQuery = slipQuery.eq('status', 'paid');
+  let slipQuery = supabase.from('payroll_slips').select('*');
+  if (format === 'bank') {
+    slipQuery = slipQuery.eq('period', parsed.period);
+  } else if (!parsed.isBiweekly) {
+    slipQuery = slipQuery.in('period', [parsed.month, `${parsed.month}-1`, `${parsed.month}-2`]).eq('status', 'paid');
+  } else {
+    slipQuery = slipQuery.eq('period', parsed.period).eq('status', 'paid');
+  }
 
   const [{ data: slips, error: slipsError }, { data: emps, error: employeesError }] = await Promise.all([
     slipQuery,
@@ -27,7 +34,30 @@ export async function GET(request) {
   if (slipsError || employeesError) return NextResponse.json({ error: 'อ่านข้อมูลส่งออกไม่ครบ กรุณาลองใหม่ ไม่มีการสร้างไฟล์จากข้อมูลที่ขาดหาย' }, { status: 503 });
 
   const empMap = new Map((emps || []).map((e) => [e.employee_id, e]));
-  const rows = slips || [];
+  let rows = slips || [];
+  if (format !== 'bank' && !parsed.isBiweekly) {
+    const aggMap = new Map();
+    for (const s of rows) {
+      const cur = aggMap.get(s.employee_id) || {
+        employee_id: s.employee_id,
+        period: parsed.month,
+        base_salary: 0,
+        ot_pay: 0,
+        bonus: 0,
+        driving_pay: 0,
+        tax: 0,
+        sso: 0,
+      };
+      cur.base_salary += Number(s.base_salary) || 0;
+      cur.ot_pay += Number(s.ot_pay) || 0;
+      cur.bonus += Number(s.bonus) || 0;
+      cur.driving_pay += Number(s.driving_pay) || 0;
+      cur.tax += Number(s.tax) || 0;
+      cur.sso += Number(s.sso) || 0;
+      aggMap.set(s.employee_id, cur);
+    }
+    rows = [...aggMap.values()];
+  }
 
   if (format === 'bank') {
     // Bank Payroll Export (CSV)

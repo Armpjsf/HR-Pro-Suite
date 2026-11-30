@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { requireMenu } from '@/lib/hr-access';
 import { supabase } from '@/lib/supabase';
-import { computeSlip, isValidPeriod } from '@/lib/payroll';
-import { selectPayrollRecords, computeWorkDaysByEmployee, isUnpaidLeaveType } from '@/lib/payroll-generation';
+import { computeSlip, parsePayrollPeriod } from '@/lib/payroll';
+import { selectPayrollRecords, explainPayrollExclusions, computeWorkDaysByEmployee, isUnpaidLeaveType } from '@/lib/payroll-generation';
 import { unpaidDaysByEmployee } from '@/lib/leave-policy';
 import { addAuditEntry } from '@/lib/db';
 import { getDeploymentTenantId } from '@/lib/tenantContext';
@@ -19,11 +19,6 @@ import { isPeriodLocked, PayrollImportError } from '@/lib/payroll-tms-import';
  * - หักวันลาไม่รับค่าจ้าง (leave_types ที่ paid = false) และหักงวดผ่อนเงินกู้ (benefits_loans type=loan)
  * - ปกป้องสลิปที่สถานะ 'paid' ไม่ให้ถูกเขียนทับ
  */
-function lastDayOfPeriod(period) {
-  const [y, m] = period.split('-').map(Number);
-  return `${period}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
-}
-
 export async function POST(request) {
   const { user, error, status } = await requireMenu(request, 'payroll');
   if (error) return NextResponse.json({ error }, { status });
@@ -38,15 +33,16 @@ export async function POST(request) {
     throw err;
   }
 
-  const { period, overwrite } = await request.json();
-  if (!isValidPeriod(period)) {
-    return NextResponse.json({ error: 'กรุณาระบุงวดในรูปแบบ YYYY-MM' }, { status: 400 });
+  const { period, overwrite, includeAllCycles } = await request.json();
+  const parsed = parsePayrollPeriod(period);
+  if (!parsed) {
+    return NextResponse.json({ error: 'กรุณาระบุงวดในรูปแบบ YYYY-MM หรือ YYYY-MM-1 / YYYY-MM-2' }, { status: 400 });
   }
 
   try {
-    if (await isPeriodLocked(tenantId, period, supabase, { ignoreMissingTable: true })) {
+    if (await isPeriodLocked(tenantId, parsed.month, supabase, { ignoreMissingTable: true })) {
       return NextResponse.json(
-        { error: `PERIOD_LOCKED: งวดเงินเดือน ${period} ถูกล็อก/ปิดงวดแล้ว`, code: 'PERIOD_LOCKED' },
+        { error: `PERIOD_LOCKED: งวดเงินเดือน ${parsed.month} ถูกล็อก/ปิดงวดแล้ว`, code: 'PERIOD_LOCKED' },
         { status: 409 }
       );
     }
@@ -56,15 +52,13 @@ export async function POST(request) {
     }
     throw err;
   }
-  const yearBE = Number(period.slice(0, 4)) + 543;
 
-  const periodStart = `${period}-01`;
-  const periodEnd = lastDayOfPeriod(period);
+  const { yearBE, periodStart, periodEnd, month, half, isBiweekly } = parsed;
 
   const results = await Promise.all([
     supabase.from('employee_records').select('employee_id, salary, employment_type'),
-    supabase.from('users').select('employee_id, status'),
-    supabase.from('payroll_slips').select('id, employee_id, status, bonus, driving_pay, calculation_version').eq('period', period),
+    supabase.from('users').select('employee_id, name, status'),
+    supabase.from('payroll_slips').select('id, employee_id, period, status, bonus, driving_pay, sso, calculation_version').like('period', `${month}%`),
     supabase.from('tax_allowances').select('employee_id, data').eq('year', yearBE),
     supabase.from('ot_records').select('employee_id, amount').eq('status', 'approved').gte('ot_date', periodStart).lte('ot_date', periodEnd),
     supabase.from('benefits_loans').select('employee_id, amount, start_date, end_date').eq('type', 'loan').eq('status', 'active'),
@@ -80,7 +74,7 @@ export async function POST(request) {
   const [
     { data: allRecords },
     { data: activeUsers },
-    { data: existing },
+    { data: monthSlips },
     { data: allowances },
     { data: otRows },
     { data: loanRows },
@@ -91,8 +85,21 @@ export async function POST(request) {
     { data: ssoRows },
   ] = results;
 
-  // ตัดพนักงานที่พ้นสภาพ/ถูกระงับออกจากงวด
-  const records = selectPayrollRecords(allRecords, activeUsers, existing);
+  const userNameMap = new Map((activeUsers || []).map((u) => [u.employee_id, u.name || '']));
+  const existing = (monthSlips || []).filter((s) => s.period === parsed.period);
+  const priorMonthSsoMap = new Map();
+  if (half === 2) {
+    for (const s of monthSlips || []) {
+      if (s.period === `${month}-1` || s.period === month) {
+        priorMonthSsoMap.set(s.employee_id, (priorMonthSsoMap.get(s.employee_id) || 0) + (Number(s.sso) || 0));
+      }
+    }
+  }
+
+  const cycle = includeAllCycles ? 'all' : (isBiweekly ? 'biweekly' : 'monthly');
+  // ตัดพนักงานที่พ้นสภาพ/ถูกระงับ และแยกพนักงานตามรอบการจ่ายเงิน
+  const records = selectPayrollRecords(allRecords, activeUsers, existing, { cycle });
+  const excludedDetails = explainPayrollExclusions(allRecords, activeUsers, existing, { cycle });
 
   const existMap = new Map((existing || []).map((s) => [s.employee_id, s]));
   const allowMap = new Map((allowances || []).map((a) => [a.employee_id, a.data || {}]));
@@ -113,7 +120,7 @@ export async function POST(request) {
   }
 
   // 3. นับวันทำงานจริงสำหรับพนักงานรายวัน (daily) และวันขาดงาน (absent)
-  const { workDaysMap, absentDaysMap } = computeWorkDaysByEmployee(timeRows || [], leaveRows || []);
+  const { workDaysMap } = computeWorkDaysByEmployee(timeRows || [], leaveRows || []);
 
   // 4. นับวันลาไม่รับค่าจ้าง (Leave Without Pay)
   let unpaidMap;
@@ -137,6 +144,9 @@ export async function POST(request) {
         monthlyInstallment = Math.round(monthlyInstallment / diffMonths);
       }
     }
+    if (isBiweekly) {
+      monthlyInstallment = Math.round(monthlyInstallment / 2);
+    }
     loanMap.set(loan.employee_id, (loanMap.get(loan.employee_id) || 0) + monthlyInstallment);
   }
 
@@ -152,6 +162,7 @@ export async function POST(request) {
 
   let created = 0, updated = 0, skipped = 0;
   const failed = [];
+  const skippedDetails = [];
   for (const rec of records || []) {
     const rawSalary = Number(rec.salary) || 0;
     const isDaily = String(rec.employment_type || '').startsWith('daily');
@@ -187,22 +198,46 @@ export async function POST(request) {
       otherDeduction: totalDeduction,
       allowances: allowMap.get(rec.employee_id) || {},
       ssoCustom: ssoMap.has(rec.employee_id) ? ssoMap.get(rec.employee_id) : null,
-      period,
+      period: parsed.period,
+      priorMonthSso: priorMonthSsoMap.get(rec.employee_id) || 0,
     });
-    const row = { employee_id: rec.employee_id, period, status: 'draft', calculation_version: 2, recalculation_required: false, ...slipData };
+    const row = { employee_id: rec.employee_id, period: parsed.period, status: 'draft', calculation_version: 2, recalculation_required: false, ...slipData };
     const { data: result, error: saveError } = await supabase.rpc('save_payroll_draft', { p_row: row, p_overwrite: !!overwrite });
-    if (saveError) failed.push({ employeeId: rec.employee_id, error: 'บันทึกสลิปไม่สำเร็จ กรุณาลองใหม่หลังตรวจสอบข้อมูล' });
-    else if (result === 'created') created++;
-    else if (result === 'updated') updated++;
-    else skipped++;
+    if (saveError) {
+      failed.push({ employeeId: rec.employee_id, error: 'บันทึกสลิปไม่สำเร็จ กรุณาลองใหม่หลังตรวจสอบข้อมูล' });
+    } else if (result === 'created') {
+      created++;
+    } else if (result === 'updated') {
+      updated++;
+    } else {
+      skipped++;
+      skippedDetails.push({
+        employeeId: rec.employee_id,
+        name: userNameMap.get(rec.employee_id) || '',
+        reason: prev && prev.status !== 'draft'
+          ? `มีสลิปงวด ${parsed.period} ที่จ่ายแล้ว (${prev.status}) ระบบปกป้องไม่ให้เขียนทับ`
+          : 'มีสลิปสถานะร่างอยู่แล้ว (ไม่ได้ติ๊กคำนวณทับสลิปเดิม)',
+      });
+    }
   }
 
   await addAuditEntry({
     user: user.name,
-    action: `คำนวณสลิปอัตโนมัติงวด ${period} (ใหม่ ${created}, อัปเดต ${updated}, ข้าม ${skipped})`,
+    action: `คำนวณสลิปอัตโนมัติงวด ${parsed.period} (ใหม่ ${created}, อัปเดต ${updated}, ข้าม ${skipped})`,
     channel: 'HR',
   });
 
-  return NextResponse.json({ success: failed.length === 0, created, updated, skipped, failed, period,
-    error: failed.length ? `มี ${failed.length} รายการไม่สำเร็จ กรุณาตรวจผลรายพนักงานก่อนดำเนินการต่อ` : undefined }, { status: failed.length ? 409 : 200 });
+  return NextResponse.json({
+    success: failed.length === 0,
+    created,
+    updated,
+    skipped,
+    failed,
+    skippedDetails,
+    excludedDetails,
+    period: parsed.period,
+    periodStart,
+    periodEnd,
+    error: failed.length ? `มี ${failed.length} รายการไม่สำเร็จ กรุณาตรวจผลรายพนักงานก่อนดำเนินการต่อ` : undefined,
+  }, { status: failed.length ? 409 : 200 });
 }

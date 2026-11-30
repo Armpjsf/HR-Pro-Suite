@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { COMPANY } from '@/lib/company';
-import { deductionBreakdown as slipDeductionBreakdown } from '@/lib/payroll';
+import { deductionBreakdown as slipDeductionBreakdown, formatPayrollPeriodLabel } from '@/lib/payroll';
 import { AppIcon } from '@/components/ui/Icons';
 
 /* ─── Shared Helpers & Constants ─── */
@@ -21,15 +21,9 @@ export function assetImg(file) {
   return `/api/assets/image?file=${encodeURIComponent(file)}`;
 }
 
-const THAI_MONTHS_FULL = [
-  'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
-  'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'
-];
-
 export function periodThai(p) {
   if (!p) return '-';
-  const [y, m] = p.split('-').map(Number);
-  return `${THAI_MONTHS_FULL[m - 1] || ''} ${y + 543}`;
+  return formatPayrollPeriodLabel(p);
 }
 
 export function thaiDate(value) {

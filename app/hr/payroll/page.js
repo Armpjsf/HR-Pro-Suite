@@ -7,6 +7,7 @@ import ResourceTable from '@/components/hr/ResourceTable';
 import { authHeaders } from '@/components/hr/exportUtils';
 import { confirmDialog } from '@/components/ui/ConfirmDialog';
 import { COMPANY } from '@/lib/company';
+import { formatPayrollPeriodLabel, ssoWageCap } from '@/lib/payroll';
 
 const baht = (v) => Number(v || 0).toLocaleString('th-TH') + ' ฿';
 const num = (v) => Number(v || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -15,12 +16,15 @@ export default function PayrollPage() {
   const [viewSlip, setViewSlip] = useState(null);
   const [showGenModal, setShowGenModal] = useState(false);
   const [genPeriod, setGenPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [genCycle, setGenCycle] = useState('');
   const [genOverwrite, setGenOverwrite] = useState(false);
   const [genLoading, setGenLoading] = useState(false);
   const [genFailures, setGenFailures] = useState([]);
+  const [genSummary, setGenSummary] = useState(null);
 
   const [showBatchModal, setShowBatchModal] = useState(false);
   const [batchPeriod, setBatchPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [batchCycle, setBatchCycle] = useState('');
   const [batchLoading, setBatchLoading] = useState(false);
 
   const [payrollRevision, setPayrollRevision] = useState(0);
@@ -47,19 +51,27 @@ export default function PayrollPage() {
   async function handleGeneratePayroll(e) {
     e.preventDefault();
     setGenFailures([]);
+    setGenSummary(null);
     setGenLoading(true);
+    const targetPeriod = `${genPeriod}${genCycle}`;
     try {
       const res = await fetch('/api/hr/payroll/generate', {
         method: 'POST',
         headers: authHeaders(true),
-        body: JSON.stringify({ period: genPeriod, overwrite: genOverwrite }),
+        body: JSON.stringify({ period: targetPeriod, overwrite: genOverwrite }),
       });
       const d = await res.json();
       setGenFailures(d.failed || []);
       if (res.ok) {
-        showToast(`คำนวณสลิปงวด ${d.period} สำเร็จ (ใหม่ ${d.created} · อัปเดต ${d.updated} · ข้าม ${d.skipped})`);
-        setShowGenModal(false);
-        setTimeout(() => window.location.reload(), 1200);
+        setGenSummary(d);
+        const hasIssues = (d.skippedDetails?.length || 0) > 0 || (d.excludedDetails?.length || 0) > 0;
+        if (d.created > 0 || d.updated > 0) {
+          showToast(`คำนวณสลิปงวด ${d.period} สำเร็จ (ใหม่ ${d.created} · อัปเดต ${d.updated} · ข้าม ${d.skipped})`);
+          setPayrollRevision((v) => v + 1);
+          if (!hasIssues) setShowGenModal(false);
+        } else {
+          showToast(`งวด ${d.period}: ไม่มีรายการใหม่หรืออัปเดต (ข้าม ${d.skipped} รายการ)`, 'error');
+        }
       } else {
         showToast(d.error || 'สร้างไม่สำเร็จ', 'error');
       }
@@ -73,17 +85,18 @@ export default function PayrollPage() {
   async function handleConfirmBatchPay(e) {
     e.preventDefault();
     setBatchLoading(true);
+    const targetPeriod = `${batchPeriod}${batchCycle}`;
     try {
       const res = await fetch('/api/hr/payroll/confirm-pay', {
         method: 'POST',
         headers: authHeaders(true),
-        body: JSON.stringify({ period: batchPeriod }),
+        body: JSON.stringify({ period: targetPeriod }),
       });
       const d = await res.json();
       if (res.ok) {
-        showToast(`✅ ยืนยันจ่ายงวด ${batchPeriod} สำเร็จ (${d.count} คน | In-App: ${d.inAppSentCount} | LINE: ${d.lineSentCount})`);
+        showToast(`✅ ยืนยันจ่ายงวด ${targetPeriod} สำเร็จ (${d.count} คน | In-App: ${d.inAppSentCount} | LINE: ${d.lineSentCount})`);
         setShowBatchModal(false);
-        setTimeout(() => window.location.reload(), 1200);
+        setPayrollRevision((v) => v + 1);
       } else {
         showToast(d.error || 'ยืนยันการจ่ายไม่สำเร็จ', 'error');
       }
@@ -179,7 +192,7 @@ export default function PayrollPage() {
           onItemsChange: handleItemsChange,
           headerExtra: (
             <div className="hr-toolbar" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: 12 }}>
-              <button className="hr-btn" onClick={() => setShowGenModal(true)}>
+              <button className="hr-btn" onClick={() => { setGenSummary(null); setGenFailures([]); setShowGenModal(true); }}>
                 <span>⚙️</span> คำนวณเงินเดือนอัตโนมัติ
               </button>
               <button
@@ -191,7 +204,7 @@ export default function PayrollPage() {
               </button>
               <button
                 className="hr-btn"
-                onClick={() => window.open(`/api/hr/payroll/export?period=${batchPeriod}&format=bank`, '_blank')}
+                onClick={() => window.open(`/api/hr/payroll/export?period=${batchPeriod}${batchCycle}&format=bank`, '_blank')}
                 title="ส่งออกไฟล์ CSV สำหรับโอนผ่านธนาคาร"
               >
                 <span>🏦</span> Export ธนาคาร (CSV)
@@ -214,7 +227,7 @@ export default function PayrollPage() {
           ),
           columns: [
             { key: 'id', label: 'SLIP ID', format: (v) => `PR${String(v).padStart(4, '0')}` },
-            { key: 'period', label: 'งวด' },
+            { key: 'period', label: 'งวด', format: formatPayrollPeriodLabel },
             { key: 'employee_id', label: 'พนักงาน' },
             { key: 'base_salary', label: 'ฐาน', format: baht },
             { key: 'ot_pay', label: 'OT', format: (v) => '+' + baht(v) },
@@ -239,7 +252,7 @@ export default function PayrollPage() {
             { key: 'employee_id', label: 'พนักงาน', type: 'employee', required: true },
             {
               key: 'period',
-              label: 'งวด (รูปแบบ YYYY-MM เช่น 2026-11)',
+              label: 'งวด (YYYY-MM หรือ YYYY-MM-1 / YYYY-MM-2)',
               type: 'text',
               required: true,
               default: new Date().toISOString().slice(0, 7),
@@ -310,29 +323,93 @@ export default function PayrollPage() {
       {/* Modal คำนวณเงินเดือนอัตโนมัติ */}
       {showGenModal && (
         <div className="hr-modal-overlay">
-          <div className="hr-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
+          <div className="hr-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 540 }}>
             <div className="hr-modal-header">
               <div className="hr-modal-title">⚙️ คำนวณเงินเดือนอัตโนมัติ</div>
               <button className="hr-modal-close" onClick={() => setShowGenModal(false)}>✕</button>
             </div>
             <form onSubmit={handleGeneratePayroll}>
-              {genFailures.length > 0 && <div role="alert"><p>รายการต่อไปนี้ยังคำนวณไม่สำเร็จ</p><ul>{genFailures.map((f) => <li key={f.employeeId}>{f.employeeId}: {f.error}</li>)}</ul></div>}
+              {genFailures.length > 0 && (
+                <div role="alert" style={{ background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', padding: 12, borderRadius: 12, marginBottom: 12, fontSize: 13 }}>
+                  <p style={{ fontWeight: 700, margin: '0 0 6px' }}>รายการต่อไปนี้ยังคำนวณไม่สำเร็จ</p>
+                  <ul style={{ margin: 0, paddingLeft: 18 }}>
+                    {genFailures.map((f) => <li key={f.employeeId}>{f.employeeId}: {f.error}</li>)}
+                  </ul>
+                </div>
+              )}
+              {genSummary && (
+                <div
+                  role="status"
+                  style={{
+                    background: (genSummary.created > 0 || genSummary.updated > 0) ? '#F0FDF4' : '#FFFBEB',
+                    border: `1px solid ${(genSummary.created > 0 || genSummary.updated > 0) ? '#BBF7D0' : '#FDE68A'}`,
+                    color: (genSummary.created > 0 || genSummary.updated > 0) ? '#166534' : '#92400E',
+                    padding: 12,
+                    borderRadius: 12,
+                    marginBottom: 12,
+                    fontSize: 13,
+                    lineHeight: 1.55,
+                  }}
+                >
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                    ผลการคำนวณงวด {formatPayrollPeriodLabel(genSummary.period)} ({genSummary.periodStart} ถึง {genSummary.periodEnd})
+                  </div>
+                  <div>ใหม่ {genSummary.created} · อัปเดต {genSummary.updated} · ข้าม {genSummary.skipped}</div>
+                  {genSummary.skippedDetails?.length > 0 && (
+                    <div style={{ marginTop: 8 }}>
+                      <div style={{ fontWeight: 600 }}>รายการที่ข้าม:</div>
+                      <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                        {genSummary.skippedDetails.map((item) => (
+                          <li key={`skip-${item.employeeId}`}>
+                            <strong>{item.employeeId}</strong>{item.name ? ` (${item.name})` : ''}: {item.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {genSummary.excludedDetails?.length > 0 && (
+                    <div style={{ marginTop: 8 }}>
+                      <div style={{ fontWeight: 600 }}>พนักงานที่ไม่ได้อยู่ในรอบนี้:</div>
+                      <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                        {genSummary.excludedDetails.map((item) => (
+                          <li key={`excl-${item.employeeId}`}>
+                            <strong>{item.employeeId}</strong>{item.name ? ` (${item.name})` : ''}: {item.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="hr-field">
                 <label>ประจำงวด (เดือน/ปี) *</label>
                 <input
                   type="month"
                   className="hr-input"
                   value={genPeriod}
-                  onChange={(e) => setGenPeriod(e.target.value)}
+                  onChange={(e) => { setGenPeriod(e.target.value); setGenSummary(null); }}
                   required
                 />
               </div>
 
+              <div className="hr-field" style={{ marginTop: 10 }}>
+                <label>รอบการจ่ายเงิน *</label>
+                <select
+                  className="hr-input"
+                  value={genCycle}
+                  onChange={(e) => { setGenCycle(e.target.value); setGenSummary(null); }}
+                >
+                  <option value="">เต็มเดือน (1–สิ้นเดือน · รายเดือน / รวบจ่ายสิ้นเดือน)</option>
+                  <option value="-1">ครึ่งเดือนแรก (งวด 1: วันที่ 1–15 · รอบทุก 15 วัน)</option>
+                  <option value="-2">ครึ่งเดือนหลัง (งวด 2: วันที่ 16–สิ้นเดือน · รอบทุก 15 วัน)</option>
+                </select>
+              </div>
+
               <div style={{ background: '#F8F9FE', padding: 14, borderRadius: 14, margin: '14px 0', border: '1px solid rgba(60,60,67,0.1)', fontSize: 13, lineHeight: 1.6, color: 'var(--hr-text-2)' }}>
                 <div>⚡ <b>การคำนวณอัตโนมัติประกอบด้วย:</b></div>
-                <div>• ฐานเงินเดือนของพนักงานที่ยังทำงานอยู่</div>
-                <div>• รวมยอด OT อนุมัติแล้วของงวด</div>
-                <div>• หักเงินสมทบประกันสังคม (SSO) สูงสุด 750 บ.</div>
+                <div>• ฐานเงินเดือน/ค่าแรงรายวันตามวันเข้างานจริงในช่วงงวด</div>
+                <div>• รวมยอด OT และค่าใช้จ่ายที่อนุมัติแล้วในช่วงงวด</div>
+                <div>• หักเงินสมทบประกันสังคม (SSO) สูงสุด {Math.round(ssoWageCap(genPeriod) * 0.05).toLocaleString('th-TH')} บ./เดือน</div>
                 <div>• หักภาษี ณ ที่จ่ายตามเกณฑ์ ลย.01</div>
                 <div>• หักค่างวดเงินกู้สวัสดิการที่ยังผ่อนชำระ</div>
               </div>
@@ -347,7 +424,7 @@ export default function PayrollPage() {
               </label>
 
               <div className="hr-modal-actions" style={{ marginTop: 14 }}>
-                <button type="button" className="hr-btn" onClick={() => setShowGenModal(false)}>ยกเลิก</button>
+                <button type="button" className="hr-btn" onClick={() => setShowGenModal(false)}>ปิด</button>
                 <button type="submit" className="hr-btn hr-btn-primary" disabled={genLoading}>
                   {genLoading ? '⏳ กำลังประมวลผล...' : 'เริ่มคำนวณสลิป'}
                 </button>
@@ -375,6 +452,18 @@ export default function PayrollPage() {
                   onChange={(e) => setBatchPeriod(e.target.value)}
                   required
                 />
+              </div>
+              <div className="hr-field" style={{ marginTop: 10 }}>
+                <label>รอบการจ่ายเงิน *</label>
+                <select
+                  className="hr-input"
+                  value={batchCycle}
+                  onChange={(e) => setBatchCycle(e.target.value)}
+                >
+                  <option value="">เต็มเดือน (1–สิ้นเดือน)</option>
+                  <option value="-1">ครึ่งเดือนแรก (งวด 1: วันที่ 1–15)</option>
+                  <option value="-2">ครึ่งเดือนหลัง (งวด 2: วันที่ 16–สิ้นเดือน)</option>
+                </select>
               </div>
 
               <div style={{ background: 'rgba(52, 199, 89, 0.08)', padding: 14, borderRadius: 14, margin: '14px 0', border: '1px solid rgba(52, 199, 89, 0.22)', fontSize: 13, lineHeight: 1.6, color: '#15803d' }}>
@@ -420,7 +509,7 @@ function SlipViewModal({ slip, onClose }) {
       <div className="hr-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 640 }}>
         <div className="hr-modal-header" style={{ paddingBottom: 12, borderBottom: '1px solid var(--hr-border)' }}>
           <div>
-            <div className="hr-modal-title">สลิปเงินเดือนงวด {slip.period}</div>
+            <div className="hr-modal-title">สลิปเงินเดือนงวด {formatPayrollPeriodLabel(slip.period)}</div>
             <div style={{ fontSize: 12, color: 'var(--hr-text-3)', marginTop: 2 }}>{slip.employee_id} · เลขที่เอกสาร PR{String(slip.id).padStart(4, '0')}</div>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -444,7 +533,7 @@ function SlipViewModal({ slip, onClose }) {
             marginBottom: 16, border: '1px solid rgba(60,60,67,0.08)',
           }}>
             <div><span style={{ color: 'var(--hr-text-3)' }}>รหัสพนักงาน:</span> <strong>{slip.employee_id}</strong></div>
-            <div><span style={{ color: 'var(--hr-text-3)' }}>ประจำงวด:</span> <strong>{slip.period}</strong></div>
+            <div><span style={{ color: 'var(--hr-text-3)' }}>ประจำงวด:</span> <strong>{formatPayrollPeriodLabel(slip.period)}</strong></div>
             <div><span style={{ color: 'var(--hr-text-3)' }}>เลขที่เอกสาร:</span> <strong>PR{String(slip.id).padStart(4, '0')}</strong></div>
             <div>
               <span style={{ color: 'var(--hr-text-3)' }}>สถานะ:</span>{' '}
