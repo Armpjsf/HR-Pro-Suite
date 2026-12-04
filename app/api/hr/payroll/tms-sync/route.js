@@ -42,7 +42,7 @@ export async function POST(request) {
     .eq('tenant_id', auth.tenantId).eq('event_type', 'hr.payroll.paid')
     .in('status', ['pending', 'failed_permanent', 'dead_letter']);
   if (error) return NextResponse.json({ error: 'เตรียมส่งซ้ำไม่สำเร็จ' }, { status: 503 });
-  try { return NextResponse.json(await runIntegrationOutbox()); }
+  try { return NextResponse.json(await runIntegrationOutbox({ tenantId: auth.tenantId })); }
   catch { return NextResponse.json({ error: 'ยังส่งไม่สำเร็จ ระบบจะลองใหม่ตามรอบ' }, { status: 503 }); }
 }
 
