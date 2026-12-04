@@ -26,7 +26,7 @@ export async function GET(request) {
   }
 
   const url = new URL(request.url);
-  const connectionId = url.searchParams.get('connectionId') || undefined;
+  const connectionId = String(process.env.NEXUS_TMS_CONNECTION_ID || '').trim() || url.searchParams.get('connectionId') || undefined;
   const activeOnly = url.searchParams.get('activeOnly') === 'true';
 
   try {
@@ -40,7 +40,7 @@ export async function GET(request) {
     if (err instanceof ContractValidationError || err instanceof CrossTenantLinkError) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
     }
-    return NextResponse.json({ error: err.message || 'Failed to list driver links' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to list driver links' }, { status: 500 });
   }
 }
 
@@ -68,8 +68,14 @@ export async function POST(request) {
   try {
     const { data: employee, error: employeeError } = await supabase.from('users').select('employee_id,status').eq('employee_id', body.hrEmployeeId).maybeSingle();
     if (employeeError || !employee || employee.status !== 'active') return NextResponse.json({ error: 'กรุณาเลือกพนักงานที่ยังทำงานอยู่' }, { status: 400 });
+    const configuredConnection = String(process.env.NEXUS_TMS_CONNECTION_ID || '').trim();
+    const requestedConnection = String(body.connectionId || '').trim();
+    if (configuredConnection && requestedConnection && requestedConnection !== configuredConnection) {
+      return NextResponse.json({ error: 'connectionId ไม่ตรงกับการเชื่อมต่อที่ตั้งค่าไว้', code: 'CONNECTION_MISMATCH' }, { status: 403 });
+    }
     const link = await upsertVerifiedDriverEmployeeLink({
       ...body,
+      connectionId: configuredConnection || requestedConnection || 'default',
       tenantId: ctx.tenantId,
       verifiedBy: ctx.user?.id || ctx.userId,
     });
@@ -89,6 +95,6 @@ export async function POST(request) {
     if (err instanceof ContractValidationError || err instanceof CrossTenantLinkError) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
     }
-    return NextResponse.json({ error: err.message || 'Failed to save driver link' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to save driver link' }, { status: 500 });
   }
 }
