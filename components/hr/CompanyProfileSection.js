@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { authHeaders } from '@/components/hr/exportUtils';
+import { normalizePortableCompanyProfile } from '@/lib/company-profile-portable';
 
 const PRIMARY_PRESETS = [
   { hex: '#0284C7', label: 'Ocean Blue' },
@@ -321,17 +322,51 @@ export default function CompanyProfileSection({ assets = [], showToast }) {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      const imported = parsed?.profile && typeof parsed.profile === 'object' ? parsed.profile : parsed;
-      if (!imported || typeof imported !== 'object') {
-        showToast('รูปแบบไฟล์ JSON ไม่ถูกต้อง', true);
+      const result = normalizePortableCompanyProfile(parsed, 'hr');
+      if (!result) {
+        showToast('ไม่พบข้อมูลโปรไฟล์บริษัทในไฟล์ JSON (รองรับไฟล์ Export จาก HR / WMS / TMS)', true);
         return;
       }
-      const { tenantId: _t, legalEntityId: _le, version: _v, setupComplete: _sc, ...safeImported } = imported;
-      const merged = { ...EMPTY_PROFILE, ...form, ...safeImported };
-      setForm(merged);
-      await saveProfile(merged, 'Import JSON โปรไฟล์บริษัทและบันทึกสำเร็จ');
-    } catch {
-      showToast('ไม่สามารถอ่านไฟล์ JSON ได้ กรุณาตรวจสอบรูปแบบไฟล์', true);
+      const p = result.profile;
+      const patch = {};
+      const assign = (key, val) => { if (val !== undefined) patch[key] = val; };
+      assign('displayName', p.displayName);
+      assign('legalName', p.legalName);
+      assign('nameEn', p.legalNameEn);
+      assign('taxId', p.taxId);
+      assign('taxBranchCode', p.taxBranchCode);
+      assign('address', p.address);
+      assign('phone', p.phone);
+      assign('email', p.email);
+      assign('website', p.website);
+      assign('primaryColor', p.primaryColor);
+      assign('accentColor', p.accentColor);
+      assign('logoLightUrl', p.logoUrl);
+      assign('logoDocumentUrl', p.documentLogoUrl);
+      assign('signatureUrl', p.signatureUrl);
+      assign('stampUrl', p.stampUrl);
+      assign('bankName', p.bankName);
+      assign('bankAccountNo', p.bankAccountNo);
+      assign('bankAccountName', p.bankAccountName);
+      assign('signatoryName', p.signatoryName);
+      assign('signatoryTitle', p.signatoryTitle);
+      assign('docFooterNote', p.docFooterNote);
+      // HR-only keys survive an HR -> HR round trip.
+      if (result.source === 'hr') {
+        const own = parsed.profile || {};
+        for (const key of ['shortName', 'productLabel', 'logoDarkUrl', 'docPrefixPayslip', 'docPrefixCert', 'employeeIdPrefix']) {
+          if (typeof own[key] === 'string') patch[key] = own[key];
+        }
+      }
+      // Fill the form only: the admin reviews and presses Save (no silent auto-save of imported data).
+      setForm((prev) => ({ ...EMPTY_PROFILE, ...prev, ...patch }));
+      const skipped = result.skippedAssets.length
+        ? ` (ข้ามรูปที่ใช้ได้เฉพาะระบบต้นทาง ${result.skippedAssets.length} รายการ — อัปโหลดใหม่ในหน้านี้)`
+        : '';
+      showToast(`นำเข้า JSON แล้ว — ตรวจสอบแล้วกด "บันทึก" เพื่อยืนยัน${skipped}`);
+    } catch (err) {
+      const detail = err instanceof Error && /13 หลัก/.test(err.message) ? err.message : null;
+      showToast(detail || 'ไม่สามารถอ่านไฟล์ JSON ได้ กรุณาตรวจสอบรูปแบบไฟล์', true);
     }
   };
 
