@@ -19,6 +19,7 @@ class Query {
   is(k,v) { this.filters.push(`${identifier(k)} is ${v===null?'null':v?'true':'false'}`); return this; }
   not(k,op,v) { if(op!=='is'||v!==null)throw Error('Unsupported test filter');this.filters.push(`${identifier(k)} is not null`);return this; }
   like(k,v) { this.filters.push(`${identifier(k)} like ${this.value(v)}`);return this; }
+  ilike(k,v) { this.filters.push(`${identifier(k)} ilike ${this.value(v)}`);return this; }
   or(expression) {
     this.filters.push('('+expression.split(',').map((part)=>{ const [key,op,...rest]=part.split('.'); const value=rest.join('.'); if(op==='is'&&value==='null')return `${identifier(key)} is null`; if(op!=='eq')throw Error('Unsupported test or');return `${identifier(key)}=${this.value(value)}`; }).join(' or ')+')');
     return this;

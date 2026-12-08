@@ -891,6 +891,11 @@
     margin: 12mm;
   }
 
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
   html, body {
     background: #ffffff !important;
     color: #000000 !important;
@@ -898,8 +903,8 @@
     overflow: visible !important;
     margin: 0 !important;
     padding: 0 !important;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   /* ซ่อน Navigation, Action buttons, Toolbar, Toast, และแถบเมนูด้านล่างทั้งหมด */
@@ -974,8 +979,29 @@
     color: #000000 !important;
   }
 
-  .hr-modal * {
+  .hr-modal:not(.hr-modal-branded) * {
     color: #000000 !important;
+  }
+
+  .hr-modal.hr-modal-branded {
+    border: none !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .hr-no-print {
+    display: none !important;
+  }
+
+  .branded-doc-slip-grid {
+    grid-template-columns: 1fr 1fr !important;
+  }
+
+  .branded-doc-shell,
+  .branded-doc-shell * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .hr-modal-header {

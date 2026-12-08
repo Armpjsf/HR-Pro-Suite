@@ -9,7 +9,7 @@ const TYPES = {
   employees: {
     label: 'พนักงาน',
     headers: ['employee_id', 'name', 'username', 'password', 'name_en', 'email', 'role', 'department', 'branch_code', 'position', 'start_date', 'salary', 'national_id', 'bank_name', 'bank_account', 'tax_id', 'birth_date'],
-    sample: ['DD-100', 'สมชาย ใจดี', 'dd100', 'emp123', 'Somchai', 'somchai@dd.co.th', 'employee', 'ปฏิบัติการ', 'HQ', 'พนักงานขับรถ', '2026-01-15', 18000, '1234567890123', 'กสิกรไทย', '123-4-56789-0', '', '1995-05-20'],
+    sample: ['EMP-0001', 'สมชาย ใจดี', 'emp0001', 'emp123', 'Somchai', 'somchai@example.com', 'employee', 'ปฏิบัติการ', 'HQ', 'พนักงานขับรถ', '2026-01-15', 18000, '1234567890123', 'กสิกรไทย', '123-4-56789-0', '', '1995-05-20'],
     note: 'employee_id + name จำเป็น · ไม่ใส่ password = emp123 · branch_code ต้องตรงรหัสสาขาที่มี · ถ้ามี employee_id เดิมจะเป็นการอัปเดต (ไม่เปลี่ยนรหัสผ่าน)',
   },
   branches: {

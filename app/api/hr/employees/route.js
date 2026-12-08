@@ -5,6 +5,8 @@ import { requireMenu, getAllowedMenus, isAllowed, canAccessHr } from '@/lib/hr-a
 import { getUserFromRequest } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { currentLeaveYear, legacyLeaveRows } from '@/lib/leave-balances';
+import { getTenantCompanyProfile } from '@/lib/company';
+import { getDeploymentTenantId } from '@/lib/deployment-tenant';
 
 // ฟิลด์อ่อนไหว — เห็นได้เฉพาะคนที่มีสิทธิ์เมนู "พนักงาน"
 const SENSITIVE = ['salary', 'nationalId', 'bankName', 'bankAccount', 'taxId', 'birthDate', 'address', 'emergencyName', 'emergencyPhone', 'emergencyRelation'];
@@ -130,12 +132,19 @@ export async function POST(request) {
     // สร้างหรือตรวจสอบรหัสพนักงาน (ป้องกันรหัสชนกัน)
     let empId = customEmpId?.trim();
     if (!empId) {
+      const companyProfile = await getTenantCompanyProfile(currentUser.tenantId || getDeploymentTenantId());
+      const rawPrefix = String(process.env.HR_EMPLOYEE_ID_PREFIX || companyProfile?.employeeIdPrefix || 'EMP-').trim() || 'EMP-';
+      const escapedPrefix = rawPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const prefixPattern = rawPrefix.toUpperCase() === 'EMP-'
+        ? /^(?:EMP-?)(\d+)$/i
+        : new RegExp(`^${escapedPrefix}(\\d+)$`, 'i');
+
       const { data: allUsers } = await supabase.from('users').select('employee_id');
       const maxNum = (allUsers || []).reduce((max, u) => {
-        const m = (u.employee_id || '').match(/^(?:EMP|DD-)(\d+)$/i);
+        const m = (u.employee_id || '').match(prefixPattern);
         return m ? Math.max(max, parseInt(m[1], 10)) : max;
       }, 0);
-      empId = `EMP${String(maxNum + 1).padStart(3, '0')}`;
+      empId = `${rawPrefix}${String(maxNum + 1).padStart(4, '0')}`;
     }
 
     const { data: existingUser } = await supabase.from('users').select('id').eq('employee_id', empId).maybeSingle();

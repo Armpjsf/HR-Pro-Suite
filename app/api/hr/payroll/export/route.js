@@ -64,7 +64,7 @@ export async function GET(request) {
     const header = 'EmployeeID,BankAccount,BankName,NetSalary,Period\n';
     const body = rows.map((s) => {
       const e = empMap.get(s.employee_id);
-      return `"${s.employee_id}","${e?.bank_account || ''}","${e?.bank_name || 'KBANK'}",${s.net},"${s.period}"`;
+      return `"${s.employee_id}","${e?.bank_account || ''}","${e?.bank_name || ''}",${s.net},"${s.period}"`;
     }).join('\n');
 
     return new NextResponse('\uFEFF' + header + body, {

@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import { requireMenu } from '@/lib/hr-access';
+import { requireTenantContext, TenantContextError } from '@/lib/tenantContext';
 import { supabase } from '@/lib/supabase';
 import { getLineMappings, findUserByEmployeeId, addAuditEntry } from '@/lib/db';
-
-const LINE_CHANNEL_ACCESS_TOKEN = process.env.LINE_CHANNEL_ACCESS_TOKEN || '';
+import { getTenantLineChannel } from '@/lib/line-oa-config';
 
 function fmt(n) {
   return Number(n || 0).toLocaleString('th-TH');
@@ -13,6 +13,15 @@ function fmt(n) {
  * POST /api/hr/payroll/[id]/notify — ส่งสลิปเงินเดือนให้พนักงานทาง LINE
  */
 export async function POST(request, { params }) {
+  let ctx;
+  try {
+    ctx = await requireTenantContext(request);
+  } catch (err) {
+    if (err instanceof TenantContextError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    throw err;
+  }
   const { user, error, status } = await requireMenu(request, 'payroll');
   if (error) return NextResponse.json({ error }, { status });
 
@@ -27,10 +36,12 @@ export async function POST(request, { params }) {
   if (!slip) return NextResponse.json({ error: 'ไม่พบสลิปเงินเดือน' }, { status: 404 });
 
   if (slip.status !== 'paid') return NextResponse.json({ error: 'ส่งได้เฉพาะสลิปที่ยืนยันจ่ายแล้ว สลิปเดิมสถานะ notified ต้องตรวจสอบก่อน' }, { status: 409 });
-  if (!LINE_CHANNEL_ACCESS_TOKEN) return NextResponse.json({ error: 'ยังไม่ได้ตั้งค่า LINE จึงยังไม่ได้ส่งสลิป' }, { status: 503 });
+  const lineChannel = await getTenantLineChannel(ctx.tenantId);
+  const lineAccessToken = lineChannel?.channelAccessToken || '';
+  if (!lineAccessToken) return NextResponse.json({ error: 'ยังไม่ได้ตั้งค่า LINE จึงยังไม่ได้ส่งสลิป' }, { status: 503 });
 
   // หา LINE user id ของพนักงานคนนี้
-  const mappings = await getLineMappings();
+  const mappings = await getLineMappings(ctx.tenantId);
   const lineUserId = Object.keys(mappings).find(
     (key) => mappings[key].employeeId === slip.employee_id
   );
@@ -58,7 +69,7 @@ export async function POST(request, { params }) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}`,
+        'Authorization': `Bearer ${lineAccessToken}`,
       },
       body: JSON.stringify({ to: lineUserId, messages: [{ type: 'text', text }] }),
     });

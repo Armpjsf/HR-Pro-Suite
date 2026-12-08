@@ -1338,6 +1338,11 @@
     margin: 8mm 10mm;
   }
 
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
   html, body {
     background: #ffffff !important;
     color: #0f172a !important;
@@ -1345,8 +1350,8 @@
     overflow: visible !important;
     margin: 0 !important;
     padding: 0 !important;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   /* ซ่อนทุกส่วนของแอปมือถือ เหลือเฉพาะเอกสารที่เปิดพิมพ์อยู่จริง (ไม่ให้เกิดหน้าเปล่าตามหลัง) */
@@ -1391,11 +1396,32 @@
     border: none !important;
   }
 
+  .me-doc.branded-doc-shell {
+    padding: 0 12px 12px !important;
+  }
+
   .me-cert-doc {
     min-height: auto !important;
     padding: 16px 24px !important;
   }
 
+  .me-cert-doc.branded-doc-shell {
+    padding: 0 18px 18px !important;
+  }
+
+  .branded-doc-slip-grid {
+    grid-template-columns: 1fr 1fr !important;
+  }
+
+  .branded-doc-shell,
+  .branded-doc-shell * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .branded-doc-info-card,
+  .branded-doc-net-box,
+  .branded-doc-footer,
   .me-doc-table, .me-doc-meta, .me-doc-sign, .me-cert-assets {
     break-inside: avoid;
     page-break-inside: avoid;

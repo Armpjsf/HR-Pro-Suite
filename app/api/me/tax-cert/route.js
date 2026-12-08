@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
+import { getTenantCompanyProfile, getEmployeeCompanyProfile } from '@/lib/company';
+import { getDeploymentTenantId } from '@/lib/deployment-tenant';
 
 /**
  * GET /api/me/tax-cert?year=2569 — สรุปข้อมูลหนังสือรับรองหักภาษี ณ ที่จ่าย (50 ทวิ) ของตัวเอง
@@ -62,6 +64,9 @@ export async function GET(request) {
     }
   }
 
+  const tenantId = user.tenantId || getDeploymentTenantId();
+  const rawCompanyProfile = await getTenantCompanyProfile(tenantId);
+
   return NextResponse.json({
     year: yearBE,
     months: rows.length,
@@ -74,6 +79,7 @@ export async function GET(request) {
       taxId: empRec?.tax_id || '',
       nationalId: empRec?.national_id || '',
     },
+    companyProfile: getEmployeeCompanyProfile(rawCompanyProfile),
     signatureAsset: signatureAsset || null,
     stampAsset: stampAsset || null,
   });

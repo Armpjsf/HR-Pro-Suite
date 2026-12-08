@@ -1150,7 +1150,7 @@ function MoreTab({ user, data, subTab, onOpenSubTab, onCloseSubTab, showToast, o
   if (subTab === 'allowance') return <DynamicAllowanceSection back={onCloseSubTab} showToast={showToast} />;
   if (subTab === 'teamleave') return <DynamicTeamLeaveSection back={onCloseSubTab} showToast={showToast} />;
   if (subTab === 'assets') return <DynamicAssetsSection back={onCloseSubTab} showToast={showToast} />;
-  if (subTab === 'documentRequests') return <DynamicDocumentRequestsSection back={onCloseSubTab} showToast={showToast} profile={data?.profile} />;
+  if (subTab === 'documentRequests') return <DynamicDocumentRequestsSection back={onCloseSubTab} showToast={showToast} profile={data?.profile} companyProfile={data?.companyProfile} />;
   if (subTab === 'benefits') return <DynamicBenefitsTab back={onCloseSubTab} />;
   if (subTab === 'onboarding') return <DynamicOnboardingTab back={onCloseSubTab} />;
   if (subTab === 'shiftswap') return <DynamicShiftSwapTab back={onCloseSubTab} showToast={showToast} />;

@@ -1,9 +1,9 @@
 {
-  "appId": "com.ddservice.hrsuite",
+  "appId": "com.nexus.hrsuite",
   "appName": "HR Pro Suite",
   "webDir": "public",
   "server": {
-    "url": "https://hr-ai-chatbot-tawny.vercel.app",
-    "cleartext": true
+    "url": "https://hr.example.com",
+    "cleartext": false
   }
 }

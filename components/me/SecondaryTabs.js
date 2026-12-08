@@ -1,9 +1,20 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { COMPANY } from '@/lib/company';
 import { deductionBreakdown as slipDeductionBreakdown, formatPayrollPeriodLabel } from '@/lib/payroll';
 import { AppIcon } from '@/components/ui/Icons';
+import BrandedDocHeader, {
+  BrandedDocFooter,
+  BrandedDocTopBar,
+  BrandedPayslipBreakdown,
+  formatDocNumber,
+  hexToRgba,
+  resolveDocColors,
+  thaiBahtText,
+  thaiNumberText,
+} from '@/components/hr/BrandedDocHeader';
+
+export { thaiNumberText, thaiBahtText };
 
 /* ─── Shared Helpers & Constants ─── */
 export function authHeaders() {
@@ -38,40 +49,6 @@ export function thaiDateShort(value) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
   return d.toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' });
-}
-
-const THAI_DIGITS_TEXT = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
-const THAI_POSITIONS_TEXT = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน'];
-
-export function thaiNumberText(value) {
-  const number = Math.floor(Math.abs(Number(value) || 0));
-  if (number === 0) return 'ศูนย์';
-  if (number >= 1000000) {
-    const million = Math.floor(number / 1000000);
-    const rest = number % 1000000;
-    return `${thaiNumberText(million)}ล้าน${rest ? thaiNumberText(rest) : ''}`;
-  }
-  const parts = String(number).split('');
-  let text = '';
-  for (let i = 0; i < parts.length; i += 1) {
-    const digit = Number(parts[i]);
-    if (!digit) continue;
-    const pos = parts.length - i - 1;
-    if (pos === 1 && digit === 1) text += 'สิบ';
-    else if (pos === 1 && digit === 2) text += 'ยี่สิบ';
-    else if (pos === 0 && digit === 1 && parts.length > 1) text += 'เอ็ด';
-    else text += `${THAI_DIGITS_TEXT[digit]}${THAI_POSITIONS_TEXT[pos] || ''}`;
-  }
-  return text;
-}
-
-export function thaiBahtText(value) {
-  const amount = Number(value) || 0;
-  const baht = Math.floor(amount);
-  const satang = Math.round((amount - baht) * 100);
-  return satang > 0
-    ? `${thaiNumberText(baht)}บาท${thaiNumberText(satang)}สตางค์`
-    : `${thaiNumberText(baht)}บาทถ้วน`;
 }
 
 export const STATUS_BADGE = {
@@ -199,6 +176,7 @@ export function PayslipTab({ data }) {
           <SlipDocument
             slip={selected}
             profile={data?.profile}
+            companyProfile={data?.companyProfile}
             ytd={ytd}
             deductions={deductions}
             onClose={() => setShowDoc(false)}
@@ -209,10 +187,24 @@ export function PayslipTab({ data }) {
   );
 }
 
-export function SlipDocument({ slip, profile, ytd, deductions, onClose }) {
+export function SlipDocument({ slip, profile, companyProfile, ytd, deductions, onClose }) {
+  const [fallbackBrand, setFallbackBrand] = useState(null);
+  useEffect(() => {
+    if (companyProfile) return;
+    let cancelled = false;
+    fetch('/api/company/public', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled && d) setFallbackBrand(d); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [companyProfile]);
+
+  const company = companyProfile || fallbackBrand || {};
+  const companyDisplay = company.legalName || company.displayName || company.name || 'HR Pro Suite';
+  const { primaryColor } = resolveDocColors(company);
   const num = (v) => Number(v || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const income = Number(slip.base_salary) + Number(slip.ot_pay) + Number(slip.bonus) + Number(slip.driving_pay || 0) + Number(slip.reimbursements || 0);
-  const totalDed = Number(slip.tax) + Number(slip.sso) + Number(slip.deduction);
+  const docNo = formatDocNumber(company.docPrefixPayslip, slip.id, 'SLIP-', 5);
+  const issuedDate = slip.paid_at ? thaiDateShort(slip.paid_at) : periodThai(slip.period);
 
   return (
     <div className="me-doc-overlay">
@@ -233,83 +225,119 @@ export function SlipDocument({ slip, profile, ytd, deductions, onClose }) {
         </button>
       </div>
       <div className="me-doc-print">
-        <div className="me-doc">
-          <div className="me-doc-head" style={{ position: 'relative' }}>
-            <div style={{ position: 'absolute', right: 0, top: 0, fontSize: 10, color: '#DC2626', fontWeight: 700 }}>
-              STRICTLY CONFIDENTIAL
+        <div className="me-doc branded-doc-shell" style={{ padding: '0 26px 26px', overflow: 'hidden' }}>
+          <BrandedDocHeader
+            company={company}
+            docTitle="สลิปเงินเดือน / PAY SLIP"
+            docSubtitle="STRICTLY CONFIDENTIAL"
+            docNo={docNo}
+            issuedDate={issuedDate}
+          />
+
+          {/* Employee Summary Card */}
+          <div
+            className="branded-doc-info-card"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gap: '8px 18px',
+              background: '#F8FAFC',
+              border: '1px solid #E2E8F0',
+              borderLeft: `4px solid ${primaryColor}`,
+              borderRadius: 12,
+              padding: '12px 16px',
+              marginBottom: 16,
+              fontSize: 12.5,
+              WebkitPrintColorAdjust: 'exact',
+              printColorAdjust: 'exact',
+            }}
+          >
+            <div>
+              <span style={{ color: '#64748B' }}>ชื่อ-สกุล: </span>
+              <strong style={{ color: '#0F172A' }}>{profile?.name || '-'}</strong>
+              {profile?.employeeId && (
+                <span style={{ color: '#475569', fontVariantNumeric: 'tabular-nums' }}> ({profile.employeeId})</span>
+              )}
             </div>
-            <div className="me-doc-title" style={{ marginTop: 0, fontSize: 16 }}>สลิปเงินเดือน</div>
-            <div className="me-doc-co" style={{ marginTop: 6 }}>{COMPANY.name}</div>
-            <div className="me-doc-addr">{COMPANY.address}</div>
-            <div className="me-doc-addr">Tax ID: {COMPANY.taxId}</div>
+            <div>
+              <span style={{ color: '#64748B' }}>ประจำงวด: </span>
+              <strong style={{ color: '#0F172A' }}>{periodThai(slip.period)}</strong>
+            </div>
+            <div>
+              <span style={{ color: '#64748B' }}>ตำแหน่ง: </span>
+              <strong style={{ color: '#0F172A' }}>{profile?.position || '-'}</strong>
+            </div>
+            <div>
+              <span style={{ color: '#64748B' }}>ฝ่าย / แผนก: </span>
+              <strong style={{ color: '#0F172A' }}>{profile?.department || '-'}</strong>
+            </div>
+            <div>
+              <span style={{ color: '#64748B' }}>วันที่เริ่มงาน: </span>
+              <span style={{ color: '#0F172A', fontWeight: 600 }}>{profile?.startDate || '-'}</span>
+            </div>
+            <div>
+              <span style={{ color: '#64748B' }}>เลขที่บัญชี: </span>
+              <span style={{ color: '#0F172A', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
+                {profile?.bankAccount || '-'}
+              </span>
+            </div>
           </div>
 
-          <table className="me-doc-meta">
-            <tbody>
-              <tr>
-                <td>ชื่อ-สกุล</td><td>{profile?.name} ({profile?.employeeId})</td>
-                <td>ประจำงวด</td><td>{periodThai(slip.period)}</td>
-              </tr>
-              <tr>
-                <td>ตำแหน่ง</td><td>{profile?.position || '-'}</td>
-                <td>ฝ่าย/แผนก</td><td>{profile?.department || '-'}</td>
-              </tr>
-              <tr>
-                <td>วันที่เริ่มงาน</td><td>{profile?.startDate || '-'}</td>
-                <td>เลขที่บัญชี</td><td>{profile?.bankAccount || '-'}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <table className="me-doc-table">
-            <thead>
-              <tr><th>เงินได้</th><th className="r">จำนวน</th><th>เงินหัก</th><th className="r">จำนวน</th></tr>
-            </thead>
-            <tbody>
-              <tr><td>เงินเดือน / ค่าจ้าง</td><td className="r">{num(slip.base_salary)}</td><td>ประกันสังคม</td><td className="r">{num(slip.sso)}</td></tr>
-              <tr><td>ค่าล่วงเวลา (OT)</td><td className="r">{num(slip.ot_pay)}</td><td>ภาษี ณ ที่จ่าย</td><td className="r">{num(slip.tax)}</td></tr>
-              <tr><td>ค่าขับรถ/ค่าเที่ยว (TMS)</td><td className="r">{num(slip.driving_pay)}</td><td></td><td></td></tr>
-              <tr><td>โบนัส</td><td className="r">{num(slip.bonus)}</td><td>หักอื่นๆ</td><td className="r">{num(slip.deduction)}</td></tr>
-              <tr><td>คืนค่าใช้จ่าย</td><td className="r">{num(slip.reimbursements)}</td><td></td><td></td></tr>
-            </tbody>
-            <tfoot>
-              <tr><td>รวมเงินได้</td><td className="r">{num(income)}</td><td>รวมเงินหัก</td><td className="r">{num(totalDed)}</td></tr>
-            </tfoot>
-          </table>
-
-          <div className="me-doc-net">เงินสุทธิ: {num(slip.net)} บาท</div>
+          <BrandedPayslipBreakdown
+            company={company}
+            slip={slip}
+            netPayWords={thaiBahtText(slip.net)}
+          />
 
           {ytd && (
-            <>
-              <div style={{ fontWeight: 700, fontSize: 12.5, margin: '6px 0 4px' }}>เงินสะสมตั้งแต่ต้นปี</div>
-              <table className="me-doc-table">
+            <div style={{ marginBottom: 14, breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+              <div style={{ fontWeight: 700, fontSize: 12.5, color: '#0F172A', marginBottom: 6 }}>
+                เงินสะสมตั้งแต่ต้นปี (Year-to-Date)
+              </div>
+              <table className="me-doc-table" style={{ marginBottom: 0 }}>
                 <tbody>
-                  <tr><td>เงินได้คำนวณภาษี</td><td className="r">{num(ytd.income)}</td></tr>
-                  <tr><td>ภาษี</td><td className="r">{num(ytd.tax)}</td></tr>
-                  <tr><td>ประกันสังคม</td><td className="r">{num(ytd.sso)}</td></tr>
+                  <tr>
+                    <td>เงินได้คำนวณภาษีสะสม</td>
+                    <td className="r" style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{num(ytd.income)}</td>
+                  </tr>
+                  <tr>
+                    <td>ภาษีเงินได้หัก ณ ที่จ่ายสะสม</td>
+                    <td className="r" style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{num(ytd.tax)}</td>
+                  </tr>
+                  <tr>
+                    <td>ประกันสังคมสะสม</td>
+                    <td className="r" style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{num(ytd.sso)}</td>
+                  </tr>
                 </tbody>
               </table>
-            </>
+            </div>
           )}
 
           {deductions && deductions.length > 0 && (
-            <>
-              <div style={{ fontWeight: 700, fontSize: 12.5, margin: '6px 0 4px' }}>รายการลดหย่อนภาษี</div>
-              <table className="me-doc-table">
+            <div style={{ marginBottom: 8, breakInside: 'avoid', pageBreakInside: 'avoid' }}>
+              <div style={{ fontWeight: 700, fontSize: 12.5, color: '#0F172A', marginBottom: 6 }}>
+                รายการลดหย่อนภาษี
+              </div>
+              <table className="me-doc-table" style={{ marginBottom: 0 }}>
                 <tbody>
                   {deductions.map((d, i) => (
-                    <tr key={i}><td>{d.label}</td><td className="r">{num(d.amount)}</td></tr>
+                    <tr key={i}>
+                      <td>{d.label}</td>
+                      <td className="r" style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{num(d.amount)}</td>
+                    </tr>
                   ))}
                 </tbody>
               </table>
-            </>
+            </div>
           )}
 
-          <div className="me-doc-sign">
-            <div>ลงชื่อ ......................................... พนักงาน</div>
-            <div>ลงชื่อ ......................................... ฝ่ายบุคคล</div>
-          </div>
-          <div className="me-doc-foot">{COMPANY.legalName} — เอกสารลับเฉพาะบุคคล</div>
+          <BrandedDocFooter
+            company={company}
+            showEmployeeSign
+            employeeLabel={profile?.name || 'พนักงาน'}
+            issuedDate={issuedDate}
+            fallbackFooterNote={`${companyDisplay} — เอกสารลับเฉพาะบุคคล`}
+          />
         </div>
       </div>
     </div>
@@ -1461,7 +1489,7 @@ export function EvaluationSection({ back, showToast }) {
           </div>
           <div className="me-field">
             <label>รหัสพนักงานที่ต้องการประเมิน *</label>
-            <input className="me-input" placeholder="เช่น DD-002, EMP002" value={targetId} onChange={(e) => setTargetId(e.target.value)} required />
+            <input className="me-input" placeholder="เช่น EMP-0001, EMP002" value={targetId} onChange={(e) => setTargetId(e.target.value)} required />
           </div>
           <div className="me-field">
             <label>รอบการประเมิน (ปี/รอบ)</label>
@@ -1599,6 +1627,7 @@ export const TaxCertTab = TaxCertSection;
 
 export function TaxCertDocument({ cert, profile, onClose }) {
   const num = (v) => Number(v || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const company = cert.companyProfile || {};
   const employeeTaxId = cert.employee?.taxId || profile?.taxId || cert.employee?.nationalId || profile?.nationalId || '';
   const employeeAddress = cert.employee?.address || '-';
   const employeeName = profile?.name || '-';
@@ -1608,7 +1637,7 @@ export function TaxCertDocument({ cert, profile, onClose }) {
     return raw.split('');
   };
 
-  const coDigits = formatDigits(COMPANY.taxId);
+  const coDigits = formatDigits(company.taxId);
   const empDigits = formatDigits(employeeTaxId);
 
   return (
@@ -1630,7 +1659,12 @@ export function TaxCertDocument({ cert, profile, onClose }) {
         </button>
       </div>
       <div className="me-doc-print me-50bis-scroll">
-        <div className="me-50bis-paper">
+        <div className="me-50bis-paper branded-doc-shell">
+          <BrandedDocTopBar
+            company={company}
+            height={4}
+            style={{ marginBottom: 6, borderRadius: 2 }}
+          />
           {/* Top header */}
           <div className="me-50bis-head">
             <div className="me-50bis-head-left">
@@ -1653,7 +1687,7 @@ export function TaxCertDocument({ cert, profile, onClose }) {
             <div className="me-50bis-party-grid">
               <div className="me-50bis-party-name">
                 <span className="me-50bis-field-label">ชื่อ</span>
-                <span className="me-50bis-field-value">{COMPANY.legalName || COMPANY.name}</span>
+                <span className="me-50bis-field-value">{company.legalName || company.displayName || company.name || '-'}</span>
               </div>
               <div className="me-50bis-tax-id-wrap">
                 <span className="me-50bis-field-label">เลขประจำตัวผู้เสียภาษีอากร (13 หลัก)*</span>
@@ -1671,7 +1705,7 @@ export function TaxCertDocument({ cert, profile, onClose }) {
             </div>
             <div className="me-50bis-party-addr">
               <span className="me-50bis-field-label">ที่อยู่</span>
-              <span className="me-50bis-field-value">{COMPANY.address}</span>
+              <span className="me-50bis-field-value">{company.address || '-'}</span>
             </div>
           </div>
 
@@ -1856,22 +1890,32 @@ export function TaxCertDocument({ cert, profile, onClose }) {
               <div className="me-50bis-sign-grid">
                 <div className="me-50bis-sign-col">
                   <div className="me-50bis-sign-placeholder">
-                    {cert.signatureAsset?.image_url && (
+                    {(cert.signatureAsset?.image_url || company.signatureUrl) && (
+                      // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={storedImage(cert.signatureAsset.image_url)}
+                        src={cert.signatureAsset?.image_url ? storedImage(cert.signatureAsset.image_url) : company.signatureUrl}
                         className="me-50bis-sig-img"
                         alt="ลายเซ็นผู้จ่ายเงิน"
                       />
                     )}
                   </div>
                   <div className="me-50bis-sign-line">ลงชื่อ ................................................................ ผู้จ่ายเงิน</div>
+                  {(cert.signatureAsset?.signer_name || company.signatoryName) && (
+                    <div className="me-50bis-sign-date">
+                      ({cert.signatureAsset?.signer_name || company.signatoryName})
+                      {(cert.signatureAsset?.signer_title || company.signatoryTitle)
+                        ? ` · ${cert.signatureAsset?.signer_title || company.signatoryTitle}`
+                        : ''}
+                    </div>
+                  )}
                   <div className="me-50bis-sign-date">31 / ธันวาคม / {cert.year}</div>
                   <div className="me-50bis-sign-datesub">(วัน เดือน ปี ที่ออกหนังสือรับรอง)</div>
                 </div>
                 <div className="me-50bis-stamp-col">
-                  {cert.stampAsset?.image_url && (
+                  {(cert.stampAsset?.image_url || company.stampUrl) && (
+                    // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={storedImage(cert.stampAsset.image_url)}
+                      src={cert.stampAsset?.image_url ? storedImage(cert.stampAsset.image_url) : company.stampUrl}
                       className="me-50bis-stamp-img"
                       alt="ตราปั๊มบริษัท"
                     />
@@ -2296,7 +2340,7 @@ export function TeamLeaveSection({ back, showToast }) {
 export const TeamLeaveTab = TeamLeaveSection;
 
 /* ═══════════════════ DOCUMENT REQUESTS SUB-SECTION ═══════════════════ */
-export function DocumentRequestsSection({ back, showToast, profile }) {
+export function DocumentRequestsSection({ back, showToast, profile, companyProfile }) {
   const [data, setData] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [form, setForm] = useState({ document_type: 'salary_certificate', purpose: '' });
@@ -2413,6 +2457,7 @@ export function DocumentRequestsSection({ back, showToast, profile }) {
         <CertificateDocument
           request={selected}
           fallbackProfile={profile}
+          companyProfile={companyProfile}
           onClose={() => setSelected(null)}
         />
       )}
@@ -2421,8 +2466,12 @@ export function DocumentRequestsSection({ back, showToast, profile }) {
 }
 export const DocumentRequestsTab = DocumentRequestsSection;
 
-export function CertificateDocument({ request, fallbackProfile, onClose }) {
-  const company = request.issued_snapshot?.issuer || request.issued_snapshot?.company || COMPANY;
+export function CertificateDocument({ request, fallbackProfile, companyProfile, onClose }) {
+  const company = {
+    ...(companyProfile || {}),
+    ...(request.issued_snapshot?.company || {}),
+    ...(request.issued_snapshot?.issuer || {}),
+  };
   const docProfile = request.employeeProfile || fallbackProfile || {};
   const isSalary = request.document_type === 'salary_certificate';
   const title = CERTIFICATE_TYPES[request.document_type] || 'หนังสือรับรอง';
@@ -2433,13 +2482,18 @@ export function CertificateDocument({ request, fallbackProfile, onClose }) {
   const signature = request.signatureAsset;
   const stamp = request.stampAsset;
   const logo = request.logoAsset;
-  const logoSrc = logo?.image_url ? storedImage(logo.image_url) : '/brand/hr-pro-logo.svg';
+  const logoOverride = logo?.image_url ? storedImage(logo.image_url) : undefined;
+  const signatureOverride = signature?.image_url ? storedImage(signature.image_url) : undefined;
+  const stampOverride = stamp?.image_url ? storedImage(stamp.image_url) : undefined;
   const startDate = docProfile.startDate ? thaiDate(docProfile.startDate) : '-';
   const employeeName = docProfile.name || '-';
   const employeeId = docProfile.employeeId || request.employee_id;
   const position = docProfile.position || '-';
   const department = docProfile.department || '-';
   const salaryText = salary.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const docNo = formatDocNumber(company.docPrefixCert, request.id, 'CERT-', 5);
+  const { primaryColor, accentColor } = resolveDocColors(company);
+  const companyDisplay = company.legalName || company.displayName || company.name || 'HR Pro Suite';
 
   return (
     <div className="me-doc-overlay">
@@ -2460,30 +2514,103 @@ export function CertificateDocument({ request, fallbackProfile, onClose }) {
         </button>
       </div>
       <div className="me-doc-print">
-        <div className="me-doc me-cert-doc">
-          <div className="me-doc-head">
-            <img className="me-doc-logo me-cert-logo" src={logoSrc} alt="" />
-            <div className="me-doc-co">{company.legalName}</div>
-            <div className="me-doc-addr">{company.nameEn}</div>
-            <div className="me-doc-addr">{company.address}</div>
-            <div className="me-doc-addr">เลขประจำตัวผู้เสียภาษี {company.taxId}</div>
+        <div className="me-doc me-cert-doc branded-doc-shell" style={{ padding: '0 36px 32px', overflow: 'hidden' }}>
+          <BrandedDocHeader
+            company={company}
+            docTitle={title}
+            docSubtitle={isSalary ? 'SALARY CERTIFICATE' : 'EMPLOYMENT CERTIFICATE'}
+            docNo={docNo}
+            issuedDate={issuedDate}
+            logoUrlOverride={logoOverride}
+          />
+
+          {/* Decorative brand ribbon & clean title banner */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 12,
+              margin: '6px 0 18px',
+            }}
+          >
+            <div style={{ flex: 1, height: 2, background: `linear-gradient(90deg, transparent, ${hexToRgba(primaryColor, 0.45)})`, WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }} />
+            <div
+              style={{
+                fontSize: 18,
+                fontWeight: 800,
+                color: accentColor,
+                letterSpacing: '-0.01em',
+                padding: '4px 14px',
+                borderRadius: 999,
+                background: hexToRgba(primaryColor, 0.08),
+                border: `1px solid ${hexToRgba(primaryColor, 0.2)}`,
+                WebkitPrintColorAdjust: 'exact',
+                printColorAdjust: 'exact',
+              }}
+            >
+              {title}
+            </div>
+            <div style={{ flex: 1, height: 2, background: `linear-gradient(90deg, ${hexToRgba(primaryColor, 0.45)}, transparent)`, WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }} />
           </div>
 
-          <div className="me-cert-ref">เลขที่เอกสาร HR-CERT-{String(request.id).padStart(5, '0')}</div>
-          <div className="me-doc-title me-cert-title">{title}</div>
-          <div className="me-cert-date">ออกให้ ณ วันที่ {issuedDate}</div>
+          {/* Clean certification summary card */}
+          <div
+            className="branded-doc-info-card"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+              gap: '8px 18px',
+              background: '#F8FAFC',
+              border: '1px solid #E2E8F0',
+              borderLeft: `4px solid ${primaryColor}`,
+              borderRadius: 12,
+              padding: '13px 18px',
+              marginBottom: 22,
+              fontSize: 12.5,
+              WebkitPrintColorAdjust: 'exact',
+              printColorAdjust: 'exact',
+            }}
+          >
+            <div>
+              <span style={{ color: '#64748B' }}>ชื่อ-สกุล: </span>
+              <strong style={{ color: '#0F172A' }}>คุณ{employeeName}</strong>
+            </div>
+            <div>
+              <span style={{ color: '#64748B' }}>รหัสพนักงาน: </span>
+              <strong style={{ color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>{employeeId}</strong>
+            </div>
+            <div>
+              <span style={{ color: '#64748B' }}>ตำแหน่ง: </span>
+              <strong style={{ color: '#0F172A' }}>{position}</strong>
+            </div>
+            <div>
+              <span style={{ color: '#64748B' }}>แผนก / ฝ่าย: </span>
+              <strong style={{ color: '#0F172A' }}>{department}</strong>
+            </div>
+            <div>
+              <span style={{ color: '#64748B' }}>วันที่เริ่มงาน: </span>
+              <strong style={{ color: '#0F172A' }}>{startDate}</strong>
+            </div>
+            {isSalary && (
+              <div>
+                <span style={{ color: '#64748B' }}>อัตราเงินเดือน: </span>
+                <strong style={{ color: primaryColor, fontVariantNumeric: 'tabular-nums' }}>{salaryText} บาท/เดือน</strong>
+              </div>
+            )}
+          </div>
 
           <div className="me-cert-body">
             {isSalary ? (
               <>
-                <p>หนังสือฉบับนี้ออกเพื่อรับรองว่า คุณ{employeeName} รหัสพนักงาน {employeeId} เป็นพนักงานของ {company.legalName}</p>
+                <p>หนังสือฉบับนี้ออกเพื่อรับรองว่า คุณ{employeeName} รหัสพนักงาน {employeeId} เป็นพนักงานของ {companyDisplay}</p>
                 <p>ปฏิบัติงานในตำแหน่ง {position} แผนก/ฝ่าย {department} โดยเริ่มทำงานตั้งแต่วันที่ {startDate} จนถึงปัจจุบัน</p>
-                <p>มีอัตราเงินเดือนประจำเดือนละ {salaryText} บาท ({thaiBahtText(salary)}) ซึ่งอัตรานี้ยังไม่รวมค่าตอบแทนและเงินพิเศษอื่นๆ</p>
+                <p>มีอัตราเงินเดือนประจำเดือนละ <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{salaryText} บาท</strong> ({thaiBahtText(salary)}) ซึ่งอัตรานี้ยังไม่รวมค่าตอบแทนและเงินพิเศษอื่นๆ</p>
                 <p>หนังสือรับรองเงินเดือนฉบับนี้ใช้เพื่อ {purpose} เท่านั้น</p>
               </>
             ) : (
               <>
-                <p>ขอรับรองว่า คุณ{employeeName} รหัสพนักงาน {employeeId} เป็นพนักงานของ {company.legalName}</p>
+                <p>ขอรับรองว่า คุณ{employeeName} รหัสพนักงาน {employeeId} เป็นพนักงานของ {companyDisplay}</p>
                 <p>ปฏิบัติงานในตำแหน่ง {position} แผนก/ฝ่าย {department} เริ่มปฏิบัติงานตั้งแต่วันที่ {startDate} จนถึงปัจจุบัน</p>
                 <p>ตลอดระยะเวลาการปฏิบัติงาน พนักงานดังกล่าวอยู่ในสถานะพนักงานของบริษัทตามข้อมูลที่บริษัทมีอยู่ในระบบ</p>
                 <p>หนังสือรับรองการทำงานฉบับนี้ออกให้เพื่อ {purpose}</p>
@@ -2492,19 +2619,16 @@ export function CertificateDocument({ request, fallbackProfile, onClose }) {
             <p>จึงออกหนังสือรับรองฉบับนี้ไว้เป็นหลักฐาน</p>
           </div>
 
-          <div className="me-cert-assets">
-            {stamp?.image_url && <img className="me-cert-stamp" src={storedImage(stamp.image_url)} alt={stamp.name || 'company stamp'} />}
-            <div className="me-cert-sign-box">
-              {signature?.image_url && <img className="me-cert-signature-img" src={storedImage(signature.image_url)} alt={signature.name || 'signature'} />}
-              <div className="me-cert-sign-line">ลงชื่อ ................................................ ผู้รับรอง</div>
-              <div>{signature?.signer_name || request.approved_by || 'ผู้มีอำนาจลงนาม'}</div>
-              <div>{signature?.signer_title || 'ฝ่ายทรัพยากรบุคคล'}</div>
-              <div className="me-cert-issued-by">วันที่ {issuedDate}</div>
-            </div>
-          </div>
-
-          <div className="me-cert-contact">สอบถามฝ่ายบุคคล{company.phone ? ` โทร. ${company.phone}` : ''}</div>
-          <div className="me-doc-foot">เอกสารนี้ออกจากระบบ HR Pro Suite ตามคำขอเลขที่ #{request.id}</div>
+          <BrandedDocFooter
+            company={company}
+            signatureUrlOverride={signatureOverride}
+            stampUrlOverride={stampOverride}
+            signerNameOverride={signature?.signer_name || company.signatoryName || request.approved_by || 'ผู้มีอำนาจลงนาม'}
+            signerTitleOverride={signature?.signer_title || company.signatoryTitle || 'ฝ่ายทรัพยากรบุคคล'}
+            issuedDate={issuedDate}
+            contactText={`สอบถามฝ่ายบุคคล${company.phone ? ` โทร. ${company.phone}` : ''}${company.email ? ` · ${company.email}` : ''}`}
+            fallbackFooterNote={`เอกสารนี้ออกจากระบบ HR Pro Suite ตามคำขอเลขที่ #${request.id}`}
+          />
         </div>
       </div>
     </div>

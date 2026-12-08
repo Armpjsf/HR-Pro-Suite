@@ -2,12 +2,18 @@
 
 import TmsPayrollPanel from '@/components/hr/TmsPayrollPanel';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import ResourceTable from '@/components/hr/ResourceTable';
 import { authHeaders } from '@/components/hr/exportUtils';
 import { confirmDialog } from '@/components/ui/ConfirmDialog';
-import { COMPANY } from '@/lib/company';
 import { formatPayrollPeriodLabel, ssoWageCap } from '@/lib/payroll';
+import BrandedDocHeader, {
+  BrandedDocFooter,
+  BrandedPayslipBreakdown,
+  formatDocNumber,
+  resolveDocColors,
+  thaiBahtText,
+} from '@/components/hr/BrandedDocHeader';
 
 const baht = (v) => Number(v || 0).toLocaleString('th-TH') + ' ฿';
 const num = (v) => Number(v || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -501,16 +507,52 @@ export default function PayrollPage() {
 }
 
 function SlipViewModal({ slip, onClose }) {
-  const income = Number(slip.base_salary || 0) + Number(slip.ot_pay || 0) + Number(slip.bonus || 0) + Number(slip.driving_pay || 0) + Number(slip.reimbursements || 0);
-  const totalDed = Number(slip.tax || 0) + Number(slip.sso || 0) + Number(slip.deduction || 0);
+  const [company, setCompany] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/hr/company-profile', { headers: authHeaders(), cache: 'no-store' });
+        if (res.ok) {
+          const d = await res.json();
+          if (!cancelled && d?.profile) { setCompany(d.profile); return; }
+        }
+      } catch { /* fallback below */ }
+      try {
+        const meRes = await fetch('/api/me', { headers: authHeaders(), cache: 'no-store' });
+        if (meRes.ok) {
+          const d = await meRes.json();
+          if (!cancelled && d?.companyProfile) { setCompany(d.companyProfile); return; }
+        }
+      } catch { /* fallback below */ }
+      try {
+        const pubRes = await fetch('/api/company/public', { cache: 'no-store' });
+        if (pubRes.ok) {
+          const d = await pubRes.json();
+          if (!cancelled && d) setCompany(d);
+        }
+      } catch { /* ignore */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const companyObj = company || {};
+  const companyLegal = companyObj.legalName || companyObj.displayName || companyObj.name || 'HR Pro Suite';
+  const { primaryColor } = resolveDocColors(companyObj);
+  const docNo = formatDocNumber(companyObj.docPrefixPayslip, slip.id, 'SLIP-', 5);
+  const periodLabel = formatPayrollPeriodLabel(slip.period);
+  const issuedDate = slip.paid_at
+    ? new Date(slip.paid_at).toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' })
+    : periodLabel;
 
   return (
     <div className="hr-modal-overlay" onClick={onClose}>
-      <div className="hr-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 640 }}>
-        <div className="hr-modal-header" style={{ paddingBottom: 12, borderBottom: '1px solid var(--hr-border)' }}>
+      <div className="hr-modal hr-modal-branded" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 720, padding: '20px 26px 26px' }}>
+        <div className="hr-modal-header hr-no-print" style={{ paddingBottom: 12, borderBottom: '1px solid var(--hr-border)', marginBottom: 14 }}>
           <div>
-            <div className="hr-modal-title">สลิปเงินเดือนงวด {formatPayrollPeriodLabel(slip.period)}</div>
-            <div style={{ fontSize: 12, color: 'var(--hr-text-3)', marginTop: 2 }}>{slip.employee_id} · เลขที่เอกสาร PR{String(slip.id).padStart(4, '0')}</div>
+            <div className="hr-modal-title">สลิปเงินเดือนงวด {periodLabel}</div>
+            <div style={{ fontSize: 12, color: 'var(--hr-text-3)', marginTop: 2 }}>{slip.employee_id} · เลขที่เอกสาร {docNo}</div>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <button className="hr-btn" onClick={() => window.print()}>🖨️ พิมพ์ / PDF</button>
@@ -518,89 +560,79 @@ function SlipViewModal({ slip, onClose }) {
           </div>
         </div>
 
-        <div style={{ padding: '16px 0', color: 'var(--hr-text)' }}>
-          <div style={{ textAlign: 'center', borderBottom: '2px solid var(--hr-border-solid)', paddingBottom: 14, marginBottom: 16 }}>
-            <div style={{ fontSize: 16, fontWeight: 700 }}>{COMPANY.name}</div>
-            <div style={{ fontSize: 11.5, color: 'var(--hr-text-3)', marginTop: 2 }}>{COMPANY.address} · เลขประจำตัวผู้เสียภาษี: {COMPANY.taxId}</div>
-            <span className="hr-badge hr-badge-blue" style={{ marginTop: 8, fontSize: 11.5, padding: '4px 12px' }}>
-              ใบจ่ายเงินเดือน / PAY SLIP
-            </span>
-          </div>
-
-          <div style={{
-            display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 10,
-            background: '#F8F9FE', padding: 14, borderRadius: 14, fontSize: 12.5,
-            marginBottom: 16, border: '1px solid rgba(60,60,67,0.08)',
-          }}>
-            <div><span style={{ color: 'var(--hr-text-3)' }}>รหัสพนักงาน:</span> <strong>{slip.employee_id}</strong></div>
-            <div><span style={{ color: 'var(--hr-text-3)' }}>ประจำงวด:</span> <strong>{formatPayrollPeriodLabel(slip.period)}</strong></div>
-            <div><span style={{ color: 'var(--hr-text-3)' }}>เลขที่เอกสาร:</span> <strong>PR{String(slip.id).padStart(4, '0')}</strong></div>
-            <div>
-              <span style={{ color: 'var(--hr-text-3)' }}>สถานะ:</span>{' '}
-              <span className={`hr-badge hr-badge-${slip.status === 'paid' ? 'green' : 'gray'}`}>
-                {slip.status === 'paid' ? '● จ่ายแล้ว (สมบูรณ์)' : '○ ร่าง (รออนุมัติ)'}
+        <div className="branded-doc-shell" style={{ color: '#0F172A' }}>
+          <BrandedDocHeader
+            company={companyObj}
+            docTitle="ใบจ่ายเงินเดือน / PAY SLIP"
+            docSubtitle="OFFICIAL PAYROLL STATEMENT"
+            docNo={docNo}
+            issuedDate={issuedDate}
+            statusBadge={
+              <span
+                className={`hr-badge hr-badge-${slip.status === 'paid' || slip.status === 'notified' ? 'green' : 'gray'}`}
+                style={{ fontSize: 11 }}
+              >
+                {slip.status === 'paid' || slip.status === 'notified' ? '● จ่ายแล้ว (สมบูรณ์)' : '○ ร่าง (รออนุมัติ)'}
               </span>
+            }
+          />
+
+          {/* Employee & Period Summary Card */}
+          <div
+            className="branded-doc-info-card"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gap: '8px 18px',
+              background: '#F8FAFC',
+              padding: '12px 16px',
+              borderRadius: 12,
+              fontSize: 12.5,
+              marginBottom: 16,
+              border: '1px solid #E2E8F0',
+              borderLeft: `4px solid ${primaryColor}`,
+              WebkitPrintColorAdjust: 'exact',
+              printColorAdjust: 'exact',
+            }}
+          >
+            <div>
+              <span style={{ color: '#64748B' }}>รหัสพนักงาน: </span>
+              <strong style={{ color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>{slip.employee_id}</strong>
+            </div>
+            <div>
+              <span style={{ color: '#64748B' }}>ประจำงวด: </span>
+              <strong style={{ color: '#0F172A' }}>{periodLabel}</strong>
+            </div>
+            {slip.employee_name && (
+              <div>
+                <span style={{ color: '#64748B' }}>ชื่อ-สกุล: </span>
+                <strong style={{ color: '#0F172A' }}>{slip.employee_name}</strong>
+              </div>
+            )}
+            <div>
+              <span style={{ color: '#64748B' }}>เลขที่เอกสาร: </span>
+              <strong style={{ color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>{docNo}</strong>
             </div>
             {slip.paid_at && (
-              <div style={{ gridColumn: 'span 2', color: 'var(--hr-text-3)', fontSize: 12 }}>
-                วันที่ยืนยันจ่าย: {new Date(slip.paid_at).toLocaleString('th-TH')}
+              <div style={{ gridColumn: '1 / -1', color: '#475569', fontSize: 12 }}>
+                วันที่ยืนยันจ่าย: <strong>{new Date(slip.paid_at).toLocaleString('th-TH')}</strong>
               </div>
             )}
           </div>
 
-          <table className="hr-table" style={{ marginBottom: 16, border: '1px solid var(--hr-border)', borderRadius: 12, overflow: 'hidden' }}>
-            <thead>
-              <tr>
-                <th>รายการได้ (Earnings)</th>
-                <th style={{ textAlign: 'right' }}>จำนวน (บาท)</th>
-                <th>รายการหัก (Deductions)</th>
-                <th style={{ textAlign: 'right' }}>จำนวน (บาท)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>เงินเดือน / ค่าจ้างฐาน</td>
-                <td style={{ textAlign: 'right' }}>{num(slip.base_salary)}</td>
-                <td>เงินสมทบประกันสังคม (SSO)</td>
-                <td style={{ textAlign: 'right', color: 'var(--hr-red)' }}>{num(slip.sso)}</td>
-              </tr>
-              <tr>
-                <td>ค่าล่วงเวลา (OT)</td>
-                <td style={{ textAlign: 'right' }}>{num(slip.ot_pay)}</td>
-                <td>ภาษีเงินได้หัก ณ ที่จ่าย (WHT)</td>
-                <td style={{ textAlign: 'right', color: 'var(--hr-red)' }}>{num(slip.tax)}</td>
-              </tr>
-              <tr>
-                <td>โบนัส / ค่าตอบแทนพิเศษ</td>
-                <td style={{ textAlign: 'right' }}>{num(slip.bonus)}</td>
-                <td>หักขาดงาน / ค่าปรับ / อื่นๆ</td>
-                <td style={{ textAlign: 'right', color: 'var(--hr-red)' }}>{num(slip.deduction)}</td>
-              </tr>
-              <tr><td>ค่าขับรถ/ค่าเที่ยว (TMS)</td><td style={{ textAlign: 'right' }}>{num(slip.driving_pay)}</td><td></td><td></td></tr>
-              <tr><td>คืนค่าใช้จ่าย</td><td style={{ textAlign: 'right' }}>{num(slip.reimbursements)}</td><td></td><td></td></tr>
-            </tbody>
-            <tfoot>
-              <tr style={{ background: '#FAFAFC', fontWeight: 700 }}>
-                <td>รวมเงินได้ทั้งสิ้น</td>
-                <td style={{ textAlign: 'right', color: 'var(--hr-green)' }}>{num(income)}</td>
-                <td>รวมเงินหักทั้งสิ้น</td>
-                <td style={{ textAlign: 'right', color: 'var(--hr-red)' }}>{num(totalDed)}</td>
-              </tr>
-            </tfoot>
-          </table>
+          <BrandedPayslipBreakdown
+            company={companyObj}
+            slip={slip}
+            netPayWords={thaiBahtText(slip.net)}
+          />
 
-          <div style={{
-            display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-            background: 'rgba(52, 199, 89, 0.09)', border: '1px solid rgba(52, 199, 89, 0.25)',
-            padding: '14px 18px', borderRadius: 14, marginBottom: 16,
-          }}>
-            <span style={{ fontSize: 14, fontWeight: 700, color: '#15803d' }}>ยอดเงินได้สุทธิ (Net Pay)</span>
-            <span style={{ fontSize: 22, fontWeight: 800, color: '#15803d', fontVariantNumeric: 'tabular-nums' }}>{num(slip.net)} ฿</span>
-          </div>
-
-          <div style={{ fontSize: 11, color: 'var(--hr-text-3)', textAlign: 'center', borderTop: '1px dashed var(--hr-border)', paddingTop: 10 }}>
-            เอกสารนี้สร้างจากระบบ HR Pro Suite — ถือเป็นเอกสารรับรองทางบัญชีและการจ่ายเงินเดือนของ {COMPANY.legalName}
-          </div>
+          <BrandedDocFooter
+            company={companyObj}
+            showEmployeeSign
+            employeeLabel={slip.employee_name || slip.employee_id || 'พนักงาน'}
+            issuedDate={issuedDate}
+            fallbackFooterNote={`เอกสารนี้สร้างจากระบบ HR Pro Suite — ถือเป็นเอกสารรับรองทางบัญชีและการจ่ายเงินเดือนของ ${companyLegal}`}
+          />
         </div>
       </div>
     </div>

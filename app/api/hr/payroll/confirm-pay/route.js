@@ -5,8 +5,7 @@ import { requireTenantContext, TenantContextError } from '@/lib/tenantContext';
 import { supabase } from '@/lib/supabase';
 import { getLineMappings, findUserByEmployeeId, addAuditEntry } from '@/lib/db';
 import { createNotification } from '@/lib/notifications';
-
-const LINE_CHANNEL_ACCESS_TOKEN = process.env.LINE_CHANNEL_ACCESS_TOKEN || '';
+import { getTenantLineChannel } from '@/lib/line-oa-config';
 
 function fmt(n) {
   return Number(n || 0).toLocaleString('th-TH');
@@ -36,7 +35,12 @@ export async function POST(request) {
   if (!slips?.length) return NextResponse.json({ success: true, count: 0, inAppSentCount: 0, lineSentCount: 0, message: 'ไม่มีรายการใหม่ที่ต้องยืนยันจ่าย' });
 
   let lineMappings = {};
-  try { lineMappings = await getLineMappings(); } catch { console.error('[payroll] payment committed; LINE mapping lookup failed'); }
+  try { lineMappings = await getLineMappings(ctx.tenantId); } catch { console.error('[payroll] payment committed; LINE mapping lookup failed'); }
+  let lineAccessToken = '';
+  try {
+    const lineChannel = await getTenantLineChannel(ctx.tenantId);
+    lineAccessToken = lineChannel?.channelAccessToken || '';
+  } catch { console.error('[payroll] payment committed; LINE channel lookup failed'); }
   let lineSentCount = 0;
   let inAppSentCount = 0;
 
@@ -64,7 +68,7 @@ export async function POST(request) {
       (key) => lineMappings[key].employeeId === slip.employee_id
     );
 
-    if (lineUserId && LINE_CHANNEL_ACCESS_TOKEN) {
+    if (lineUserId && lineAccessToken) {
       try {
         const emp = await findUserByEmployeeId(slip.employee_id);
         const text =
@@ -86,7 +90,7 @@ export async function POST(request) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}`,
+            'Authorization': `Bearer ${lineAccessToken}`,
           },
           body: JSON.stringify({ to: lineUserId, messages: [{ type: 'text', text }] }),
         });

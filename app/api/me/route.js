@@ -3,6 +3,8 @@ import { requireAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { currentLeaveYear, formatLeaveBalanceMap, legacyLeaveRows } from '@/lib/leave-balances';
 import { getWorkSettingsForEmployee } from '@/lib/work-calendar';
+import { getTenantCompanyProfile, getEmployeeCompanyProfile } from '@/lib/company';
+import { getDeploymentTenantId } from '@/lib/deployment-tenant';
 
 function addDays(dateString, days) {
   const [y, m, d] = dateString.split('-').map(Number);
@@ -73,7 +75,8 @@ export async function GET(request) {
     .lte('holiday_date', today);
   holidayQuery = branchId ? holidayQuery.or(`branch_id.is.null,branch_id.eq.${branchId}`) : holidayQuery.is('branch_id', null);
 
-  const [record, leaves, slips, shifts, announcements, todayClockResult, leaveTypes, leaveRows, attendance, holidays, workSettings, approvedLeaves, announcementDocs] = await Promise.all([
+  const tenantId = user.tenantId || getDeploymentTenantId();
+  const [record, leaves, slips, shifts, announcements, todayClockResult, leaveTypes, leaveRows, attendance, holidays, workSettings, approvedLeaves, announcementDocs, rawCompanyProfile] = await Promise.all([
     supabase.from('employee_records').select('*').eq('employee_id', employeeId).maybeSingle(),
     supabase.from('leave_requests').select('*').eq('employee_id', employeeId).order('created_at', { ascending: false }).limit(20),
     supabase
@@ -104,6 +107,7 @@ export async function GET(request) {
       .eq('category', 'announcements')
       .order('updated_at', { ascending: false })
       .limit(10),
+    getTenantCompanyProfile(tenantId),
   ]);
 
   // เป็นหัวหน้าหรือไม่ (มีลูกทีมที่ตั้ง manager_id เป็นเรา)
@@ -204,6 +208,7 @@ export async function GET(request) {
     attendanceStats,
     workSettings,
     today,
+    companyProfile: getEmployeeCompanyProfile(rawCompanyProfile),
     isManager: (reportCount || 0) > 0 || ['manager', 'admin', 'hr'].includes(user.role),
   });
 }
