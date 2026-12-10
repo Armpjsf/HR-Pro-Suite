@@ -131,7 +131,7 @@ export default function LocationsPage() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
             <div className="hr-field">
               <label>ชื่อสถานที่</label>
-              <input className="hr-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="เช่น สำนักงานใหญ่" required />
+              <input className="hr-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="เช่น สาขาสุราษฎร์ธานี" required />
             </div>
             <div className="hr-field">
               <label>สาขา</label>

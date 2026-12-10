@@ -2943,7 +2943,7 @@ export function ProfileTab({ user, profile, back }) {
         <div className="me-row"><span className="k">ฝ่าย / แผนก</span><span className="v">{p.department || '-'}</span></div>
         <div className="me-row"><span className="k">สิทธิ์ระบบ (Role)</span><span className="v">{user?.role || '-'}</span></div>
         <div className="me-row"><span className="k">วันที่เริ่มงาน</span><span className="v">{p.startDate || '-'}</span></div>
-        <div className="me-row"><span className="k">สาขา / สถานี</span><span className="v">{p.branch || 'สำนักงานใหญ่'}</span></div>
+        <div className="me-row"><span className="k">สาขา / สถานี</span><span className="v">{p.branch || '-'}</span></div>
       </div>
     </>
   );
