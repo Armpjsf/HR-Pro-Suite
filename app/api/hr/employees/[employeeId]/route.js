@@ -49,9 +49,13 @@ export async function PUT(request, { params }) {
     return NextResponse.json({ error: `สถานะไม่ถูกต้อง (${USER_STATUSES.join('/')})` }, { status: 400 });
   }
 
+  if (body.salary !== undefined && (!Number.isFinite(Number(body.salary)) || Number(body.salary) < 0)) {
+    return NextResponse.json({ error: 'เงินเดือนต้องเป็นตัวเลขตั้งแต่ศูนย์ขึ้นไป' }, { status: 400 });
+  }
+
   const [{ data: existing, error: findErr }, { data: prevRec }] = await Promise.all([
     supabase.from('users').select('employee_id, status').eq('employee_id', employeeId).maybeSingle(),
-    supabase.from('employee_records').select('salary, position').eq('employee_id', employeeId).maybeSingle(),
+    supabase.from('employee_records').select('*').eq('employee_id', employeeId).maybeSingle(),
   ]);
   if (findErr) return NextResponse.json({ error: findErr.message }, { status: 500 });
   if (!existing) return NextResponse.json({ error: 'ไม่พบพนักงาน' }, { status: 404 });
@@ -101,38 +105,41 @@ export async function PUT(request, { params }) {
 
   const legacyFromBalances = balanceRows ? legacyTotalsFromBalanceRows(balanceRows) : {};
 
-  const legacyValue = (key, fallback) => legacyFromBalances[key] ?? (Number(fallback) || 0);
+  // Partial update: a field the client did not send keeps its stored value.
+  // (Previously every missing field was overwritten with null/0, wiping salary and bank data.)
+  const text = (v) => v || null;
+  const textFields = [
+    ['position', 'position'], ['startDate', 'start_date'], ['nationalId', 'national_id'],
+    ['bankName', 'bank_name'], ['bankAccount', 'bank_account'], ['taxId', 'tax_id'],
+    ['phone', 'phone'], ['address', 'address'], ['emergencyName', 'emergency_name'],
+    ['emergencyPhone', 'emergency_phone'], ['emergencyRelation', 'emergency_relation'],
+    ['birthDate', 'birth_date'], ['probationEnd', 'probation_end'], ['contractEnd', 'contract_end'],
+    ['licenseExpiry', 'license_expiry'],
+  ];
+  const leaveFields = [
+    ['leaveAnnualTotal', 'leave_annual_total'], ['leaveAnnualUsed', 'leave_annual_used'],
+    ['leaveSickTotal', 'leave_sick_total'], ['leaveSickUsed', 'leave_sick_used'],
+    ['leavePersonalTotal', 'leave_personal_total'], ['leavePersonalUsed', 'leave_personal_used'],
+  ];
 
-  const recRow = {
-    employee_id: employeeId,
-    position: body.position || null,
-    start_date: body.startDate || null,
-    salary: Number(body.salary) || 0,
-    national_id: body.nationalId || null,
-    bank_name: body.bankName || null,
-    bank_account: body.bankAccount || null,
-    tax_id: body.taxId || null,
-    phone: body.phone || null,
-    address: body.address || null,
-    emergency_name: body.emergencyName || null,
-    emergency_phone: body.emergencyPhone || null,
-    emergency_relation: body.emergencyRelation || null,
-    employment_type: body.employmentType === 'daily'
+  const recRow = { employee_id: employeeId, updated_at: new Date().toISOString() };
+  for (const [key, column] of textFields) {
+    recRow[column] = body[key] !== undefined ? text(body[key]) : (prevRec?.[column] ?? null);
+  }
+  recRow.salary = body.salary !== undefined ? Number(body.salary) : (Number(prevRec?.salary) || 0);
+  if (body.employmentType !== undefined) {
+    recRow.employment_type = body.employmentType === 'daily'
       ? `daily:${body.payCycle || 'end_month'}`
-      : (body.employmentType || 'monthly'),
-    birth_date: body.birthDate || null,
-    probation_end: body.probationEnd || null,
-    contract_end: body.contractEnd || null,
-    license_expiry: body.licenseExpiry || null,
-    leave_annual_total: legacyValue('leave_annual_total', body.leaveAnnualTotal),
-    leave_annual_used: legacyValue('leave_annual_used', body.leaveAnnualUsed),
-    leave_sick_total: legacyValue('leave_sick_total', body.leaveSickTotal),
-    leave_sick_used: legacyValue('leave_sick_used', body.leaveSickUsed),
-    leave_personal_total: legacyValue('leave_personal_total', body.leavePersonalTotal),
-    leave_personal_used: legacyValue('leave_personal_used', body.leavePersonalUsed),
-    updated_at: new Date().toISOString(),
-  };
-  const { error: rErr } = await supabase.from('employee_records').upsert(recRow);
+      : (body.employmentType || 'monthly');
+  } else {
+    recRow.employment_type = prevRec?.employment_type || 'monthly';
+  }
+  for (const [key, column] of leaveFields) {
+    if (legacyFromBalances[column] !== undefined) recRow[column] = legacyFromBalances[column];
+    else if (body[key] !== undefined) recRow[column] = Number(body[key]) || 0;
+    else recRow[column] = Number(prevRec?.[column]) || 0;
+  }
+  const { error: rErr } = await supabase.from('employee_records').upsert(recRow, { onConflict: 'employee_id' });
   if (rErr) return NextResponse.json({ error: rErr.message }, { status: 500 });
 
   if (balanceRows) {

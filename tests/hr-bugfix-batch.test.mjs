@@ -222,3 +222,46 @@ test('work settings: validates input and never answers a failed read with defaul
     await db.exec('alter table work_settings_tmp rename to work_settings');
   }
 });
+
+test('employee PUT is a partial update: fields the client omits keep their stored values', async () => {
+  const { db, hrCookie } = await ready();
+  const route = await import('../app/api/hr/employees/[employeeId]/route.js');
+  await db.query(
+    "insert into employee_records(employee_id, position, salary, bank_name, bank_account, phone, national_id, employment_type, leave_annual_total) values('EMP-E1','Driver',25000,'KBANK','1234567890','0812345678','1234567890123','monthly',10) on conflict (employee_id) do update set position='Driver', salary=25000, bank_name='KBANK', bank_account='1234567890', phone='0812345678', national_id='1234567890123', employment_type='monthly', leave_annual_total=10",
+  );
+  const put = (body) => route.PUT(json(hrCookie, 'PUT', '/api/hr/employees/EMP-E1', body), { params: Promise.resolve({ employeeId: 'EMP-E1' }) });
+  const record = async () => (await db.query("select * from employee_records where employee_id = 'EMP-E1'")).rows[0];
+
+  // Renaming alone must not wipe pay or bank details
+  { const r = await put({ name: 'Renamed Employee' }); assert.equal(r.status, 200, await r.clone().text()); }
+  let rec = await record();
+  assert.equal(Number(rec.salary), 25000);
+  assert.equal(rec.bank_account, '1234567890');
+  assert.equal(rec.position, 'Driver');
+  assert.equal(rec.employment_type, 'monthly');
+  assert.equal(Number(rec.leave_annual_total), 10);
+
+  // Changing salary alone keeps the rest, and is recorded in history
+  assert.equal((await put({ salary: 27000 })).status, 200);
+  rec = await record();
+  assert.equal(Number(rec.salary), 27000);
+  assert.equal(rec.bank_name, 'KBANK');
+  assert.equal(rec.phone, '0812345678');
+  const { rows: history } = await db.query("select * from employee_history where employee_id = 'EMP-E1' and change_type = 'salary'");
+  assert.equal(history.length, 1);
+
+  // Explicitly sending an empty value still clears that field
+  assert.equal((await put({ phone: '' })).status, 200);
+  rec = await record();
+  assert.equal(rec.phone, null);
+  assert.equal(rec.bank_account, '1234567890');
+
+  // Invalid salary is rejected and nothing changes
+  assert.equal((await put({ salary: -5 })).status, 400);
+  assert.equal((await put({ salary: 'abc' })).status, 400);
+  assert.equal(Number((await record()).salary), 27000);
+
+  // Daily employees keep the pay cycle format
+  assert.equal((await put({ employmentType: 'daily', payCycle: 'biweekly' })).status, 200);
+  assert.equal((await record()).employment_type, 'daily:biweekly');
+});
