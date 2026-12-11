@@ -192,6 +192,8 @@ export async function POST(request) {
       .select('start_time, end_time, shift_type')
       .eq('employee_id', user.employeeId)
       .eq('shift_date', today)
+      .order('id', { ascending: false })
+      .limit(1)
       .maybeSingle();
 
     const ws = await getWorkSettingsForEmployee(user.employeeId);

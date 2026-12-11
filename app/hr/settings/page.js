@@ -25,6 +25,7 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
   const [toast, setToast] = useState(null);
+  const [loadError, setLoadError] = useState(null);
 
   const showToast = (msg, isError = false) => {
     setToast({ msg, isError });
@@ -33,11 +34,17 @@ export default function SettingsPage() {
 
   useEffect(() => {
     fetch('/api/hr/settings', { headers: authHeaders() })
-      .then((r) => r.json()).then((d) => setS(d.settings)).catch(() => {});
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.settings) throw new Error(d.error || 'โหลดตั้งค่าไม่สำเร็จ');
+        setS(d.settings);
+      })
+      .catch((err) => setLoadError(err.message || 'โหลดตั้งค่าไม่สำเร็จ'));
     fetch('/api/hr/document-assets', { headers: authHeaders() })
       .then((r) => r.json()).then((d) => setAssets(d.items || [])).catch(() => {});
   }, []);
 
+  if (loadError) return <div className="hr-empty" role="alert">{loadError} กรุณารีเฟรชหน้าแล้วลองใหม่ (ระบบไม่แสดงค่าเริ่มต้นเพื่อกันเขียนทับค่าจริง)</div>;
   if (!s) return <div className="hr-empty">กำลังโหลด...</div>;
 
   const days = (s.work_days || '').split(',').filter(Boolean);
@@ -51,7 +58,9 @@ export default function SettingsPage() {
     setSaving(true);
     const res = await fetch('/api/hr/settings', { method: 'PUT', headers: authHeaders(true), body: JSON.stringify(s) });
     setSaving(false);
-    showToast(res.ok ? 'บันทึกแล้ว' : 'บันทึกไม่สำเร็จ', !res.ok);
+    if (res.ok) { showToast('บันทึกแล้ว'); return; }
+    const d = await res.json().catch(() => ({}));
+    showToast(d.error || 'บันทึกไม่สำเร็จ', true);
   };
 
   const handleBackup = async () => {

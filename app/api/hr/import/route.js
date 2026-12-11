@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
-import { requireMenu } from '@/lib/hr-access';
+import { requireMenu, canAssignRole } from '@/lib/hr-access';
 import { supabase } from '@/lib/supabase';
 import { addAuditEntry } from '@/lib/db';
 
@@ -81,7 +81,13 @@ export async function POST(request) {
       const branch_id = bcode ? (branchMap.get(bcode) ?? null) : null;
       if (bcode && branch_id === null) { result.errors.push(`แถว ${i + 2}: ไม่พบสาขา "${bcode}"`); continue; }
 
-      const { data: existing } = await supabase.from('users').select('id').eq('employee_id', empId).maybeSingle();
+      const { data: existing } = await supabase.from('users').select('id, role').eq('employee_id', empId).maybeSingle();
+
+      // ผู้ใช้ที่ไม่ใช่ admin ห้ามตั้ง role admin และห้ามแก้บัญชี admin เดิมผ่านการนำเข้า
+      if (!canAssignRole(user.role, role) || (existing && !canAssignRole(user.role, existing.role))) {
+        result.errors.push(`แถว ${i + 2} (${empId}): เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่กำหนดหรือแก้ไขสิทธิ์ admin ได้`);
+        continue;
+      }
 
       const userRow = {
         username: str(r.username) || empId,

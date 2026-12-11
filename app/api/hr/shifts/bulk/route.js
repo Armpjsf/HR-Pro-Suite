@@ -21,6 +21,15 @@ export async function POST(request) {
     return NextResponse.json({ error: 'กรุณาระบุช่วงวันที่เริ่มต้นและสิ้นสุด' }, { status: 400 });
   }
 
+  const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+  if (!isoDate.test(String(start_date)) || !isoDate.test(String(end_date)) || end_date < start_date) {
+    return NextResponse.json({ error: 'รูปแบบวันที่ไม่ถูกต้อง หรือวันสิ้นสุดอยู่ก่อนวันเริ่มต้น' }, { status: 400 });
+  }
+  const days = Math.round((new Date(`${end_date}T00:00:00Z`) - new Date(`${start_date}T00:00:00Z`)) / 86_400_000) + 1;
+  if (days > 92 || employee_ids.length > 500 || days * employee_ids.length > 20000) {
+    return NextResponse.json({ error: 'จัดกะได้ไม่เกิน 92 วัน, 500 คน และรวมไม่เกิน 20,000 แถวต่อครั้ง' }, { status: 400 });
+  }
+
   const offSet = new Set((off_days || []).map(Number));
   const rows = [];
 
@@ -41,7 +50,7 @@ export async function POST(request) {
     }
   }
 
-  const { error: dbError } = await supabase.from('shifts').upsert(rows);
+  const { error: dbError } = await supabase.from('shifts').upsert(rows, { onConflict: 'employee_id,shift_date' });
   if (dbError) return NextResponse.json({ error: dbError.message }, { status: 500 });
 
   await addAuditEntry({

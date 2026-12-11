@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireMenu } from '@/lib/hr-access';
 import { supabase } from '@/lib/supabase';
+import { parseLocationInput } from '@/lib/location-input';
 
 /**
  * GET /api/hr/locations — รายการจุดปักหมุด GPS
@@ -29,22 +30,12 @@ export async function POST(request) {
   const { user, error, status } = await requireMenu(request, 'locations');
   if (error) return NextResponse.json({ error }, { status });
 
-  const body = await request.json();
-  const { name, latitude, longitude, radius_meters = 200, branch_id } = body;
-
-  if (!name || latitude == null || longitude == null) {
-    return NextResponse.json({ error: 'กรุณาระบุชื่อ, ละติจูด, ลองจิจูด' }, { status: 400 });
-  }
+  const parsed = parseLocationInput(await request.json().catch(() => null));
+  if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 });
 
   const { data, error: dbError } = await supabase
     .from('check_locations')
-    .insert({
-      name,
-      latitude: Number(latitude),
-      longitude: Number(longitude),
-      radius_meters: Number(radius_meters),
-      branch_id: branch_id === '' || branch_id == null ? null : Number(branch_id),
-    })
+    .insert(parsed.values)
     .select()
     .single();
 
@@ -59,12 +50,13 @@ export async function PUT(request) {
   const { user, error, status } = await requireMenu(request, 'locations');
   if (error) return NextResponse.json({ error }, { status });
 
-  const body = await request.json();
-  const { id, ...updates } = body;
+  const body = await request.json().catch(() => null);
+  const id = body?.id;
   if (!id) return NextResponse.json({ error: 'ต้องระบุ id' }, { status: 400 });
-  if ('branch_id' in updates) {
-    updates.branch_id = updates.branch_id === '' || updates.branch_id == null ? null : Number(updates.branch_id);
-  }
+  const parsed = parseLocationInput(body, { partial: true });
+  if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  const updates = parsed.values;
+  if (Object.keys(updates).length === 0) return NextResponse.json({ error: 'ไม่มีข้อมูลให้แก้ไข' }, { status: 400 });
 
   const { data, error: dbError } = await supabase
     .from('check_locations')

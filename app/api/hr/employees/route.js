@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { addAuditEntry } from '@/lib/db';
-import { requireMenu, getAllowedMenus, isAllowed, canAccessHr } from '@/lib/hr-access';
+import { requireMenu, getAllowedMenus, isAllowed, canAccessHr, canAssignRole } from '@/lib/hr-access';
 import { getUserFromRequest } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { currentLeaveYear, legacyLeaveRows } from '@/lib/leave-balances';
@@ -150,6 +150,10 @@ export async function POST(request) {
     const { data: existingUser } = await supabase.from('users').select('id').eq('employee_id', empId).maybeSingle();
     if (existingUser) {
       return NextResponse.json({ error: `รหัสพนักงาน ${empId} มีอยู่ในระบบแล้ว` }, { status: 409 });
+    }
+
+    if (!canAssignRole(currentUser.role, role)) {
+      return NextResponse.json({ error: 'เฉพาะผู้ดูแลระบบ (admin) เท่านั้นที่กำหนดสิทธิ์ admin ได้' }, { status: 403 });
     }
 
     const finalUsername = (username && username.trim()) || empId.toLowerCase();

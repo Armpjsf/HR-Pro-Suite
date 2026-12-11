@@ -1,0 +1,224 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { registerHooks } from 'node:module';
+import bcrypt from 'bcryptjs';
+
+const root = new URL('../', import.meta.url);
+const fixtureURL = new URL('./support/isolated-supabase.mjs', import.meta.url).href;
+
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === 'next/server') return next('next/server.js', context);
+    const target = specifier.startsWith('@/')
+      ? new URL(specifier.slice(2) + (specifier.endsWith('.js') ? '' : '.js'), root).href
+      : specifier.startsWith('.')
+        ? new URL(specifier, context.parentURL).href
+        : null;
+    if (target === new URL('lib/supabase.js', root).href) return { url: fixtureURL, shortCircuit: true };
+    if (specifier.startsWith('@/')) return { url: target, shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+test.after(() => hooks.deregister());
+
+const tenantId = 'tenant-bugfix';
+let setup;
+async function ready() {
+  setup ??= (async () => {
+    process.env.HR_TENANT_ID = tenantId;
+    const { database: db } = await import('./support/isolated-supabase.mjs');
+    await db.exec('create role anon;create role authenticated;create role service_role;').catch(() => {});
+    for (const file of ['schema.sql', 'schema-hr.sql', ...[1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((n) => `schema-phase${n}.sql`)]) {
+      await db.exec(await fs.readFile(new URL('supabase/' + file, root), 'utf8'));
+    }
+    const hash = await bcrypt.hash('pass1234', 4);
+    const users = [
+      ['U-ADM', 'adm', 'Admin', 'admin', 'EMP-ADM'],
+      ['U-HR', 'hrx', 'HR User', 'hr', 'EMP-HR'],
+      ['U-EMP', 'empx', 'Employee', 'employee', 'EMP-E1'],
+    ];
+    for (const [id, username, name, role, empId] of users) {
+      await db.query(
+        "insert into users(id,username,password,name,role,employee_id,department,status) values($1,$2,$3,$4,$5,$6,'OPS','active')",
+        [id, username, hash, name, role, empId],
+      );
+    }
+    const { createToken } = await import('../lib/auth.js');
+    const token = (id, username, name, role, employeeId) => createToken({ id, username, name, role, employeeId, tenantId });
+    return {
+      db,
+      adminCookie: `hr-token=${token('U-ADM', 'adm', 'Admin', 'admin', 'EMP-ADM')}`,
+      hrCookie: `hr-token=${token('U-HR', 'hrx', 'HR User', 'hr', 'EMP-HR')}`,
+      empCookie: `hr-token=${token('U-EMP', 'empx', 'Employee', 'employee', 'EMP-E1')}`,
+    };
+  })();
+  return setup;
+}
+const json = (cookie, method, url, body) => new Request(`http://localhost${url}`, {
+  method,
+  headers: { cookie, 'content-type': 'application/json' },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+test('canAssignRole: only admin may assign the admin role', async () => {
+  const { canAssignRole } = await import('../lib/hr-access.js');
+  assert.equal(canAssignRole('hr', 'admin'), false);
+  assert.equal(canAssignRole('hr', 'ADMIN'), false);
+  assert.equal(canAssignRole('admin', 'admin'), true);
+  assert.equal(canAssignRole('hr', 'employee'), true);
+  assert.equal(canAssignRole('hr', undefined), true);
+});
+
+test('parseLocationInput validates ranges and ignores unknown columns', async () => {
+  const { parseLocationInput } = await import('../lib/location-input.js');
+  assert.deepEqual(
+    parseLocationInput({ name: ' HQ ', latitude: '13.7', longitude: '100.5', radius_meters: '150', evil: 'x', id: 9 }).values,
+    { name: 'HQ', latitude: 13.7, longitude: 100.5, radius_meters: 150 },
+  );
+  assert.ok(parseLocationInput({ name: 'A', latitude: 'abc', longitude: 1 }).error);
+  assert.ok(parseLocationInput({ name: 'A', latitude: 91, longitude: 1 }).error);
+  assert.ok(parseLocationInput({ name: 'A', latitude: 1, longitude: 181 }).error);
+  assert.ok(parseLocationInput({ name: 'A', latitude: 1, longitude: 1, radius_meters: -5 }).error);
+  assert.ok(parseLocationInput({ name: '', latitude: 1, longitude: 1 }).error);
+  assert.deepEqual(parseLocationInput({ is_active: false }, { partial: true }).values, { is_active: false });
+  assert.ok(parseLocationInput({ latitude: 200 }, { partial: true }).error);
+  assert.ok(parseLocationInput({ is_active: 'no' }, { partial: true }).error);
+});
+
+test('non-admin cannot create or promote admin via employees API or Excel import', async () => {
+  const { db, adminCookie, hrCookie } = await ready();
+  const employees = await import('../app/api/hr/employees/route.js');
+  const importRoute = await import('../app/api/hr/import/route.js');
+
+  const denied = await employees.POST(json(hrCookie, 'POST', '/api/hr/employees', { name: 'Sneaky', role: 'admin', employeeId: 'EMP-S1' }));
+  assert.equal(denied.status, 403);
+  const { rows: none } = await db.query("select 1 from users where employee_id = 'EMP-S1'");
+  assert.equal(none.length, 0);
+
+  // HR importing an admin row, or touching the existing admin, is rejected row by row
+  const hrImport = await importRoute.POST(json(hrCookie, 'POST', '/api/hr/import', {
+    type: 'employees',
+    rows: [
+      { employee_id: 'EMP-S2', name: 'Sneaky Two', role: 'admin' },
+      { employee_id: 'EMP-ADM', name: 'Admin', role: 'employee' },
+      { employee_id: 'EMP-OK', name: 'Normal Person', role: 'employee' },
+    ],
+  }));
+  const hrResult = await hrImport.json();
+  assert.equal(hrResult.created, 1);
+  assert.equal(hrResult.updated, 0);
+  assert.equal(hrResult.errors.length, 2);
+  const { rows: [adm] } = await db.query("select role from users where employee_id = 'EMP-ADM'");
+  assert.equal(adm.role, 'admin', 'existing admin must not be downgraded by HR import');
+  const { rows: s2 } = await db.query("select 1 from users where employee_id = 'EMP-S2'");
+  assert.equal(s2.length, 0);
+
+  // Admin may still import an admin row
+  const adminImport = await importRoute.POST(json(adminCookie, 'POST', '/api/hr/import', {
+    type: 'employees',
+    rows: [{ employee_id: 'EMP-A2', name: 'Second Admin', role: 'admin' }],
+  }));
+  assert.equal((await adminImport.json()).created, 1);
+});
+
+test('employee OT and expense requests succeed (and notify the manager) when the employee has a manager', async () => {
+  const { db, empCookie } = await ready();
+  await db.query("update users set manager_id = 'EMP-HR' where employee_id = 'EMP-E1'");
+  const ot = await import('../app/api/me/ot/route.js');
+  const expenses = await import('../app/api/me/expenses/route.js');
+
+  const otRes = await ot.POST(json(empCookie, 'POST', '/api/me/ot', { ot_date: '2026-12-01', hours: 2, note: 'x' }));
+  assert.equal(otRes.status, 200, await otRes.clone().text());
+  const expRes = await expenses.POST(json(empCookie, 'POST', '/api/me/expenses', { amount: 100, description: 'taxi', category: 'travel', claim_date: '2026-12-01' }));
+  assert.equal(expRes.status, 200, await expRes.clone().text());
+
+  const { rows: ots } = await db.query("select 1 from ot_records where employee_id = 'EMP-E1'");
+  const { rows: exps } = await db.query("select 1 from expense_claims where employee_id = 'EMP-E1'");
+  assert.equal(ots.length, 1);
+  assert.equal(exps.length, 1);
+  const { rows: notes } = await db.query("select type from notifications where recipient_employee_id = 'EMP-HR' and type like 'team_%'");
+  assert.equal(notes.length, 2, 'manager should be notified of both the OT and the expense request');
+});
+
+test('locations API rejects bad coordinates and ignores unknown columns on update', async () => {
+  const { db, hrCookie } = await ready();
+  const locations = await import('../app/api/hr/locations/route.js');
+
+  const bad = await locations.POST(json(hrCookie, 'POST', '/api/hr/locations', { name: 'Bad', latitude: 'abc', longitude: 100 }));
+  assert.equal(bad.status, 400);
+  const created = await locations.POST(json(hrCookie, 'POST', '/api/hr/locations', { name: 'Depot', latitude: 13.7, longitude: 100.5, radius_meters: 200 }));
+  assert.equal(created.status, 200);
+  const { item } = await created.json();
+
+  const badUpdate = await locations.PUT(json(hrCookie, 'PUT', '/api/hr/locations', { id: item.id, latitude: 999 }));
+  assert.equal(badUpdate.status, 400);
+  const negativeRadius = await locations.PUT(json(hrCookie, 'PUT', '/api/hr/locations', { id: item.id, radius_meters: -1 }));
+  assert.equal(negativeRadius.status, 400);
+  const unknown = await locations.PUT(json(hrCookie, 'PUT', '/api/hr/locations', { id: item.id, created_at: '2000-01-01', nonsense: 1, name: 'Depot 2' }));
+  assert.equal(unknown.status, 200);
+  const { rows: [row] } = await db.query('select * from check_locations where id = $1', [item.id]);
+  assert.equal(row.name, 'Depot 2');
+  assert.notEqual(new Date(row.created_at).getFullYear(), 2000, 'created_at must not be writable');
+  assert.equal(Number(row.latitude), 13.7);
+});
+
+test('shifts: duplicates are removed by the migration, unique per day, bulk upserts idempotently and bounds input', async () => {
+  const { db, hrCookie } = await ready();
+  const bulk = await import('../app/api/hr/shifts/bulk/route.js');
+
+  await db.query("insert into shifts(employee_id,shift_date,shift_type,start_time,end_time) values('EMP-E1','2026-12-02','morning','08:00','17:00'),('EMP-E1','2026-12-02','night','20:00','05:00')");
+  await db.exec(await fs.readFile(new URL('supabase/migrations/20261211_shifts_unique_employee_date.sql', root), 'utf8'));
+  const { rows: kept } = await db.query("select shift_type from shifts where employee_id='EMP-E1' and shift_date='2026-12-02'");
+  assert.deepEqual(kept.map((r) => r.shift_type), ['night'], 'newest duplicate is kept');
+  await assert.rejects(() => db.query("insert into shifts(employee_id,shift_date,shift_type) values('EMP-E1','2026-12-02','morning')"));
+  await db.exec(await fs.readFile(new URL('supabase/migrations/20261211_shifts_unique_employee_date.sql', root), 'utf8'));
+
+  const body = { employee_ids: ['EMP-E1'], start_date: '2026-12-01', end_date: '2026-12-07', off_days: [0] };
+  for (let i = 0; i < 2; i += 1) {
+    const res = await bulk.POST(json(hrCookie, 'POST', '/api/hr/shifts/bulk', body));
+    assert.equal(res.status, 200, await res.clone().text());
+  }
+  const { rows: [count] } = await db.query("select count(*)::int as n from shifts where employee_id='EMP-E1' and shift_date between '2026-12-01' and '2026-12-07'");
+  assert.equal(count.n, 7, 'running bulk twice must not duplicate rows');
+
+  for (const bad of [
+    { ...body, end_date: '2026-11-01' },
+    { ...body, start_date: 'abc' },
+    { ...body, start_date: '2020-01-01', end_date: '2026-12-31' },
+  ]) {
+    const res = await bulk.POST(json(hrCookie, 'POST', '/api/hr/shifts/bulk', bad));
+    assert.equal(res.status, 400);
+  }
+});
+
+test('work settings: validates input and never answers a failed read with defaults', async () => {
+  const { db, hrCookie } = await ready();
+  const settings = await import('../app/api/hr/settings/route.js');
+
+  const bad = [
+    { standard_in: '25:99' },
+    { late_grace_min: -1 },
+    { late_grace_min: 9999 },
+    { work_days: '' },
+    { work_days: '1,9' },
+  ];
+  for (const patch of bad) {
+    const res = await settings.PUT(json(hrCookie, 'PUT', '/api/hr/settings', { standard_in: '08:00', standard_out: '17:00', late_grace_min: 15, work_days: '1,2,3,4,5', ...patch }));
+    assert.equal(res.status, 400, JSON.stringify(patch));
+  }
+  const ok = await settings.PUT(json(hrCookie, 'PUT', '/api/hr/settings', { standard_in: '09:00', standard_out: '18:00', late_grace_min: 10, work_days: '1,2,3,4,5,6' }));
+  assert.equal(ok.status, 200);
+  const got = await (await settings.GET(json(hrCookie, 'GET', '/api/hr/settings'))).json();
+  assert.equal(got.settings.standard_in.slice(0, 5), '09:00');
+
+  // A read failure must surface as an error, not as default values
+  await db.exec('alter table work_settings rename to work_settings_tmp');
+  try {
+    const failed = await settings.GET(json(hrCookie, 'GET', '/api/hr/settings'));
+    assert.equal(failed.status, 500);
+    assert.equal((await failed.json()).settings, undefined);
+  } finally {
+    await db.exec('alter table work_settings_tmp rename to work_settings');
+  }
+});

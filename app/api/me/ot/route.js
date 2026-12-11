@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { addAuditEntry } from '@/lib/db';
-import { notifyHr } from '@/lib/notifications';
+import { notifyHr, createNotification } from '@/lib/notifications';
 
 const DEFAULT_OT_RATE = 1.5;
 const WORK_DAYS_PER_MONTH = 30;
