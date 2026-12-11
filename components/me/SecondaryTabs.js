@@ -2945,7 +2945,62 @@ export function ProfileTab({ user, profile, back }) {
         <div className="me-row"><span className="k">วันที่เริ่มงาน</span><span className="v">{p.startDate || '-'}</span></div>
         <div className="me-row"><span className="k">สาขา / สถานี</span><span className="v">{p.branch || '-'}</span></div>
       </div>
+      <LineLinkCard />
     </>
+  );
+}
+
+function LineLinkCard() {
+  const [state, setState] = useState({ loading: false, code: null, expiresAt: null, error: null });
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!state.expiresAt) return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [state.expiresAt]);
+
+  const remaining = state.expiresAt ? Math.max(0, Math.floor((new Date(state.expiresAt).getTime() - now) / 1000)) : 0;
+  const active = Boolean(state.code) && remaining > 0;
+
+  async function requestCode() {
+    setState({ loading: true, code: null, expiresAt: null, error: null });
+    try {
+      const res = await fetch('/api/me/line-link-code', { method: 'POST', headers: authHeaders() });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || 'ขอรหัสไม่สำเร็จ');
+      setNow(Date.now());
+      setState({ loading: false, code: d.code, expiresAt: d.expiresAt, error: null });
+    } catch (err) {
+      setState({ loading: false, code: null, expiresAt: null, error: err.message });
+    }
+  }
+
+  return (
+    <div className="me-card" style={{ marginTop: 12 }}>
+      <div className="me-section-title">
+        <AppIcon name="chat" size={18} /> ผูกบัญชี LINE
+      </div>
+      <p style={{ fontSize: 13, color: '#64748B', lineHeight: 1.5, margin: '0 0 10px' }}>
+        กดขอรหัส แล้วพิมพ์ <b>ผูก รหัสที่ได้</b> ในแชท LINE ของบริษัท รหัสใช้ได้ครั้งเดียวและหมดอายุใน 10 นาที
+        ไม่ต้องพิมพ์รหัสผ่านในแชท
+      </p>
+      {active && (
+        <div role="status" aria-live="polite" style={{ textAlign: 'center', padding: '12px 0' }}>
+          <div style={{ fontSize: 30, fontWeight: 700, letterSpacing: 4, fontFamily: 'monospace' }}>{state.code}</div>
+          <div style={{ fontSize: 12, color: '#64748B', marginTop: 4 }}>
+            หมดอายุใน {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')} นาที
+          </div>
+        </div>
+      )}
+      {state.code && !active && (
+        <div role="status" style={{ fontSize: 13, color: '#B45309', marginBottom: 8 }}>รหัสหมดอายุแล้ว กรุณาขอรหัสใหม่</div>
+      )}
+      {state.error && <div role="alert" style={{ fontSize: 13, color: '#DC2626', marginBottom: 8 }}>{state.error}</div>}
+      <button className="me-btn" type="button" onClick={requestCode} disabled={state.loading} style={{ width: '100%' }}>
+        {state.loading ? 'กำลังสร้างรหัส...' : active ? 'ขอรหัสใหม่' : 'ขอรหัสผูก LINE'}
+      </button>
+    </div>
   );
 }
 

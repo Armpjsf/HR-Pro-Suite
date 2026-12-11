@@ -47,7 +47,7 @@ export async function POST(request, { params }) {
   );
   if (!lineUserId) {
     return NextResponse.json(
-      { error: `พนักงาน ${slip.employee_id} ยังไม่ได้ลงทะเบียน LINE — ให้พนักงานพิมพ์ "ลงทะเบียน ${slip.employee_id}" ใน LINE ก่อน` },
+      { error: `พนักงาน ${slip.employee_id} ยังไม่ได้ลงทะเบียน LINE — ให้พนักงานขอรหัสในแอปพนักงาน (ข้อมูลส่วนตัว > ผูกบัญชี LINE) แล้วพิมพ์ "ผูก <รหัส>" ใน LINE ก่อน` },
       { status: 400 }
     );
   }

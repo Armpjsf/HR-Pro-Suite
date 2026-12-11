@@ -168,7 +168,7 @@ hr.yourdomain.com {
 2. คัดลอก **Channel secret** และออก **Channel access token** → ใส่ใน `.env.local` → `docker compose up -d` ใหม่
 3. ตั้ง **Webhook URL**: `https://hr.yourdomain.com/api/line/webhook` → กด Verify → เปิด Use webhook
 4. ปิด Auto-reply messages ในหน้า LINE Official Account Manager
-5. พนักงานแอดเพื่อน แล้วพิมพ์ `ลงทะเบียน EMP001`
+5. พนักงานแอดเพื่อน เปิดแอปพนักงาน > ข้อมูลส่วนตัว > ผูกบัญชี LINE กดขอรหัส แล้วพิมพ์ `ผูก XXXX-XXXX` ใน LINE (รหัสใช้ครั้งเดียว หมดอายุ 10 นาที; คำสั่งเดิม `ลงทะเบียน` ที่ใช้รหัสผ่านปิดเป็นค่าเริ่มต้น เปิดได้ชั่วคราวด้วย `LINE_LEGACY_PASSWORD_REGISTER=1`)
 
 ## ขั้นที่ 9: สำรองข้อมูลอัตโนมัติ
 
