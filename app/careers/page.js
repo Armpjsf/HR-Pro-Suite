@@ -8,7 +8,7 @@ export default function CareersPage() {
   const [openings, setOpenings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedJob, setSelectedJob] = useState(null);
-  const [form, setForm] = useState({ name: '', phone: '', email: '', note: '' });
+  const [form, setForm] = useState({ name: '', phone: '', email: '', note: '', consent: false, website: '' });
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [brandName, setBrandName] = useState('องค์กรของเรา');
@@ -18,12 +18,9 @@ export default function CareersPage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((b) => { if (b?.displayName && b.displayName !== 'HR Pro Suite') setBrandName(b.displayName); })
       .catch(() => {});
-    fetch('/api/hr/recruitment')
+    fetch('/api/public/careers')
       .then((r) => r.json())
-      .then((d) => {
-        const active = (d.items || []).filter((j) => j.status === 'open' || !j.status);
-        setOpenings(active);
-      })
+      .then((d) => setOpenings(d.items || []))
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
@@ -33,24 +30,25 @@ export default function CareersPage() {
     if (!selectedJob) return;
     setSubmitting(true);
     try {
-      const res = await fetch('/api/hr/applicants', {
+      const res = await fetch('/api/public/careers/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: form.name.trim(),
           phone: form.phone.trim(),
           email: form.email.trim(),
-          position_applied: selectedJob.title,
-          opening_id: selectedJob.id,
-          status: 'applied',
-          applied_date: new Date().toISOString().slice(0, 10),
-          note: form.note.trim() || 'สมัครผ่านหน้าเว็บไซต์สาธารณะ /careers',
+          note: form.note.trim(),
+          openingId: selectedJob.id,
+          consent: form.consent,
+          website: form.website,
         }),
       });
       if (res.ok) {
         setSubmitted(true);
+        setForm({ name: '', phone: '', email: '', note: '', consent: false, website: '' });
       } else {
-        await alertDialog({ title: 'ข้อผิดพลาด', message: 'เกิดข้อผิดพลาดในการส่งใบสมัคร กรุณาลองใหม่อีกครั้ง', type: 'error' });
+        const d = await res.json().catch(() => ({}));
+        await alertDialog({ title: 'ข้อผิดพลาด', message: d.error || 'เกิดข้อผิดพลาดในการส่งใบสมัคร กรุณาลองใหม่อีกครั้ง', type: 'error' });
       }
     } catch {
       await alertDialog({ title: 'เชื่อมต่อล้มเหลว', message: 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้', type: 'error' });
@@ -202,6 +200,26 @@ export default function CareersPage() {
                       onChange={(e) => setForm({ ...form, note: e.target.value })}
                     />
                   </div>
+                  {/* Honeypot: hidden from people, bots tend to fill it */}
+                  <div aria-hidden="true" style={{ position: 'absolute', left: '-10000px', width: 1, height: 1, overflow: 'hidden' }}>
+                    <label>
+                      เว็บไซต์ (ห้ามกรอก)
+                      <input tabIndex={-1} autoComplete="off" value={form.website} onChange={(e) => setForm({ ...form, website: e.target.value })} />
+                    </label>
+                  </div>
+                  <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12, color: '#475569', marginBottom: 16, lineHeight: 1.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={form.consent}
+                      onChange={(e) => setForm({ ...form, consent: e.target.checked })}
+                      required
+                      style={{ marginTop: 3 }}
+                    />
+                    <span>
+                      ข้าพเจ้ายินยอมให้ {brandName} เก็บและใช้ชื่อ เบอร์โทรศัพท์ อีเมล และข้อมูลประสบการณ์ที่กรอก
+                      เพื่อใช้ในการพิจารณาสรรหาและติดต่อกลับเท่านั้น ข้อมูลจะเข้าถึงได้เฉพาะเจ้าหน้าที่ฝ่ายบุคคล
+                    </span>
+                  </label>
                   <div style={{ display: 'flex', gap: 10 }}>
                     <button
                       type="button"
