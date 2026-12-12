@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { requireRole } from '@/lib/auth';
-import { getUsers, saveUsers, addAuditEntry } from '@/lib/db';
+import { getUsers, updateUserById, deleteUserById, addAuditEntry } from '@/lib/db';
 import { supabase } from '@/lib/supabase';
 import { validateNewPassword } from '@/lib/passwords';
 
@@ -55,8 +55,9 @@ export async function PUT(request, { params }) {
       updated.password = bcrypt.hashSync(password, 10);
     }
 
-    users[index] = updated;
-    await saveUsers(users);
+    if (!(await updateUserById(id, updated))) {
+      return NextResponse.json({ error: 'ไม่พบผู้ใช้' }, { status: 404 });
+    }
     // A password set by an admin is temporary — except when admins edit their own account.
     if (resetPassword && updated.id !== admin.id) {
       await supabase.from('users').update({ must_change_password: true }).eq('id', updated.id);
@@ -90,7 +91,7 @@ export async function DELETE(request, { params }) {
     return NextResponse.json({ error: 'ไม่พบผู้ใช้' }, { status: 404 });
   }
 
-  await saveUsers(users.filter((u) => u.id !== id));
+  await deleteUserById(id);
   await addAuditEntry({ user: admin.name, action: `ลบผู้ใช้ "${target.name}"`, channel: 'PWA' });
 
   return NextResponse.json({ success: true });

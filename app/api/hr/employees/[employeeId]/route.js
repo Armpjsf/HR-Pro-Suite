@@ -143,17 +143,26 @@ export async function PUT(request, { params }) {
   if (rErr) return NextResponse.json({ error: rErr.message }, { status: 500 });
 
   if (balanceRows) {
+    // Upsert first, then remove only the types that were dropped. The old delete-then-insert
+    // sequence could leave an employee with no balances for the year if the insert failed.
     const year = balanceRows[0]?.year || currentLeaveYear();
-    const { error: delErr } = await supabase
+    if (balanceRows.length > 0) {
+      const { error: bErr } = await supabase
+        .from('employee_leave_balances')
+        .upsert(balanceRows, { onConflict: 'employee_id,leave_type,year' });
+      if (bErr) return NextResponse.json({ error: bErr.message }, { status: 500 });
+    }
+    const keepTypes = new Set(balanceRows.filter((row) => Number(row.year) === Number(year)).map((row) => row.leave_type));
+    const { data: yearRows, error: listErr } = await supabase
       .from('employee_leave_balances')
-      .delete()
+      .select('id, leave_type')
       .eq('employee_id', employeeId)
       .eq('year', year);
-    if (delErr) return NextResponse.json({ error: delErr.message }, { status: 500 });
-
-    if (balanceRows.length > 0) {
-      const { error: bErr } = await supabase.from('employee_leave_balances').upsert(balanceRows);
-      if (bErr) return NextResponse.json({ error: bErr.message }, { status: 500 });
+    if (listErr) return NextResponse.json({ error: listErr.message }, { status: 500 });
+    const removeIds = (yearRows || []).filter((row) => !keepTypes.has(row.leave_type)).map((row) => row.id);
+    if (removeIds.length > 0) {
+      const { error: delErr } = await supabase.from('employee_leave_balances').delete().in('id', removeIds);
+      if (delErr) return NextResponse.json({ error: delErr.message }, { status: 500 });
     }
   }
 

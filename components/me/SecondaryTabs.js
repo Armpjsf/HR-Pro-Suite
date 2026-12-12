@@ -2206,14 +2206,14 @@ export function TeamLeaveSection({ back, showToast }) {
           style={{ border: 'none', padding: '8px 14px', cursor: 'pointer' }}
           onClick={() => setTab('ot')}
         >
-          OT ({otItems.filter((i) => i.status === 'pending' && !String(i.note || '').includes('[หัวหน้าอนุมัติ:')).length})
+          OT ({otItems.filter((i) => i.status === 'pending' && !i.manager_approved_by).length})
         </button>
         <button
           className={'me-badge ' + (tab === 'expense' ? 'me-badge-blue' : 'me-badge-gray')}
           style={{ border: 'none', padding: '8px 14px', cursor: 'pointer' }}
           onClick={() => setTab('expense')}
         >
-          เบิกจ่าย ({expenseItems.filter((i) => i.status === 'pending' && !String(i.description || '').includes('[หัวหน้าอนุมัติ:')).length})
+          เบิกจ่าย ({expenseItems.filter((i) => i.status === 'pending' && !i.manager_approved_by).length})
         </button>
       </div>
 
@@ -2257,7 +2257,7 @@ export function TeamLeaveSection({ back, showToast }) {
           </div>
           {loaded && otItems.length === 0 && <div className="me-empty">ไม่มีคำขอ OT ของลูกทีม</div>}
           {otItems.map((o) => {
-            const mgrApproved = String(o.note || '').includes('[หัวหน้าอนุมัติ:');
+            const mgrApproved = Boolean(o.manager_approved_by);
             return (
               <div key={o.id} style={{ borderTop: '1px solid #F1F5F9', padding: '12px 0' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2294,7 +2294,7 @@ export function TeamLeaveSection({ back, showToast }) {
           {loaded && expenseItems.length === 0 && <div className="me-empty">ไม่มีรายการเบิกของลูกทีม</div>}
           {expenseItems.map((ex) => {
             const rawDesc = String(ex.description || '');
-            const mgrApproved = rawDesc.includes('[หัวหน้าอนุมัติ:');
+            const mgrApproved = Boolean(ex.manager_approved_by);
             const receiptMatch = rawDesc.match(/\[RECEIPT:([^\]]+)\]/);
             const receiptFile = receiptMatch ? receiptMatch[1].trim() : null;
             const cleanDesc = rawDesc.replace(/\[RECEIPT:[^\]]+\]/g, '').trim();

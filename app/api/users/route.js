@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { requireRole } from '@/lib/auth';
-import { getUsers, saveUsers, addAuditEntry } from '@/lib/db';
+import { getUsers, insertUser, addAuditEntry } from '@/lib/db';
 import { supabase } from '@/lib/supabase';
 import { validateNewPassword } from '@/lib/passwords';
 
@@ -76,8 +76,7 @@ export async function POST(request) {
       avatar: role === 'admin' ? '👑' : role === 'hr' ? '👩‍💼' : '👤',
     };
 
-    users.push(newUser);
-    await saveUsers(users);
+    await insertUser(newUser);
     await supabase.from('users').update({ must_change_password: true }).eq('id', newUser.id);
     await addAuditEntry({ user: admin.name, action: `เพิ่มผู้ใช้ "${name}"`, channel: 'PWA' });
 

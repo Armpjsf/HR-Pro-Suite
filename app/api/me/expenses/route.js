@@ -43,7 +43,7 @@ export async function POST(request) {
     return NextResponse.json({ error: 'กรุณาระบุจำนวนเงิน' }, { status: 400 });
   }
 
-  let finalDesc = description ? description.trim() : '';
+  let finalDesc = description ? String(description).replace(/\[หัวหน้าอนุมัติ:[^\]]*\]/g, '').trim() : '';
   if (receiptUrl) {
     finalDesc = `${finalDesc} [RECEIPT:${receiptUrl}]`.trim();
   }

@@ -71,7 +71,8 @@ export async function POST(request) {
       rate: DEFAULT_OT_RATE,
       amount,
       status: 'pending',
-      note: note || null,
+      // Strip look-alike approval tags so free text can never pose as an approval
+      note: note ? String(note).replace(/\[หัวหน้าอนุมัติ:[^\]]*\]/g, '').trim() || null : null,
     })
     .select()
     .single();

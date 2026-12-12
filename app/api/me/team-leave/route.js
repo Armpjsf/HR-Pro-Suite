@@ -86,9 +86,8 @@ export async function POST(request) {
     if (!ot) return NextResponse.json({ error: 'ไม่พบคำขอ OT' }, { status: 404 });
     if (ot.status !== 'pending') return NextResponse.json({ error: 'รายการนี้ดำเนินการไปแล้ว' }, { status: 409 });
 
-    const tag = `[หัวหน้าอนุมัติ: ${user.name}]`;
     const updates = action === 'approve'
-      ? { note: `${String(ot.note || '').replace(/\[หัวหน้าอนุมัติ:[^\]]+\]/g, '').trim()} ${tag}`.trim() }
+      ? { manager_approved_by: user.name, manager_approved_at: new Date().toISOString() }
       : { status: 'rejected', approved_by: user.name };
 
     const { error: updErr } = await supabase.from('ot_records').update(updates).eq('id', id);
@@ -124,9 +123,8 @@ export async function POST(request) {
     if (!exp) return NextResponse.json({ error: 'ไม่พบรายการเบิกค่าใช้จ่าย' }, { status: 404 });
     if (exp.status !== 'pending') return NextResponse.json({ error: 'รายการนี้ดำเนินการไปแล้ว' }, { status: 409 });
 
-    const tag = `[หัวหน้าอนุมัติ: ${user.name}]`;
     const updates = action === 'approve'
-      ? { description: `${String(exp.description || '').replace(/\[หัวหน้าอนุมัติ:[^\]]+\]/g, '').trim()} ${tag}`.trim() }
+      ? { manager_approved_by: user.name, manager_approved_at: new Date().toISOString() }
       : { status: 'rejected', approved_by: user.name };
 
     const { error: updErr } = await supabase.from('expense_claims').update(updates).eq('id', id);

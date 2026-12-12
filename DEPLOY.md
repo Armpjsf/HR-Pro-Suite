@@ -209,3 +209,21 @@ docker compose up -d --build      # ข้อมูลใน data/ ไม่ห�
 - พนักงานใหม่ที่ HR สร้างหรือนำเข้า Excel จะได้รหัสชั่วคราวแบบสุ่ม (แสดงครั้งเดียว / ดาวน์โหลด CSV) และต้องตั้งรหัสใหม่ที่ `/change-password` ก่อนใช้งาน
 - บัญชีที่มีอยู่เดิมไม่ถูกบังคับ ถ้าต้องการบังคับทุกคน: `update public.users set must_change_password = true;`
 
+
+## Migration ที่ต้องรันก่อน deploy ชุดนี้ (เรียงตามนี้)
+
+1. `supabase/migrations/20261211_shifts_unique_employee_date.sql` — ลบกะซ้ำ (เก็บแถวล่าสุด) + unique index (เช็กก่อน: `select employee_id, shift_date, count(*) from shifts group by 1,2 having count(*) > 1;`)
+2. `supabase/migrations/20261211_must_change_password.sql`
+3. `supabase/migrations/20261212_manager_approval_columns.sql` — คอลัมน์ผู้อนุมัติขั้นหัวหน้า (OT/เบิกจ่าย) + backfill จากแท็กเดิม
+4. `supabase/migrations/20261212_applicant_retention.sql` — ฟังก์ชัน `purge_old_applicants(days)` ไม่ทำงานเองจนกว่าจะเรียก (ระยะเวลาเก็บข้อมูลเป็นนโยบายบริษัท)
+
+## กู้ข้อมูลจากไฟล์ส่งออก
+
+ไฟล์จากเมนูสำรองข้อมูล (`hr-logical-export-v2`) กู้คืนด้วย:
+
+```
+node scripts/restore-logical-export.mjs <export.json>           # dry-run (ไม่เขียน)
+node scripts/restore-logical-export.mjs <export.json> --apply   # upsert ตาม primary key ไม่ลบแถวอื่น
+```
+
+ตั้ง `SUPABASE_URL` และ `SUPABASE_SERVICE_ROLE_KEY` ของโปรเจกต์ปลายทางให้ถูกต้องก่อน `--apply` (ไฟล์ Storage ไม่ถูกกู้ในสคริปต์นี้)
