@@ -32,6 +32,7 @@ async function ready() {
     for (const file of ['schema.sql', 'schema-hr.sql', ...[1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((n) => `schema-phase${n}.sql`)]) {
       await db.exec(await fs.readFile(new URL('supabase/' + file, root), 'utf8'));
     }
+    await db.exec(await fs.readFile(new URL('supabase/migrations/20261211_must_change_password.sql', root), 'utf8'));
     const hash = await bcrypt.hash('pass1234', 4);
     const users = [
       ['U-ADM', 'adm', 'Admin', 'admin', 'EMP-ADM'],

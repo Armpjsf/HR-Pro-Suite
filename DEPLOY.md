@@ -202,3 +202,10 @@ docker compose up -d --build      # ข้อมูลใน data/ ไม่ห�
 | LINE Verify ไม่ผ่าน | ต้องเป็น HTTPS และ container รันอยู่ (`docker compose ps`) |
 | อัพโหลดเอกสารแล้วหายหลัง redeploy | เช็คว่า `volumes: ./data:/app/data` อยู่ใน compose |
 | AI ไม่ตอบจากเอกสาร | เช็ค GEMINI_API_KEY ใน `.env.local` และดู `docker compose logs` |
+
+## รหัสผ่านชั่วคราว (บังคับเปลี่ยนตอนเข้าครั้งแรก)
+
+- รัน migration `supabase/migrations/20261211_must_change_password.sql` **ก่อน deploy** (ถ้ายังไม่รัน การสร้าง/นำเข้าพนักงานจะ error)
+- พนักงานใหม่ที่ HR สร้างหรือนำเข้า Excel จะได้รหัสชั่วคราวแบบสุ่ม (แสดงครั้งเดียว / ดาวน์โหลด CSV) และต้องตั้งรหัสใหม่ที่ `/change-password` ก่อนใช้งาน
+- บัญชีที่มีอยู่เดิมไม่ถูกบังคับ ถ้าต้องการบังคับทุกคน: `update public.users set must_change_password = true;`
+

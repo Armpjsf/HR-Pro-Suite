@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { requireMenu, canAssignRole } from '@/lib/hr-access';
 import { supabase } from '@/lib/supabase';
 import { addAuditEntry } from '@/lib/db';
+import { generateTempPassword, validateNewPassword } from '@/lib/passwords';
 
 const MENU_BY_TYPE = { employees: 'employees', branches: 'branches', holidays: 'holidays' };
 
@@ -24,7 +25,7 @@ export async function POST(request) {
     return NextResponse.json({ error: 'ไม่มีข้อมูลให้นำเข้า' }, { status: 400 });
   }
 
-  const result = { created: 0, updated: 0, errors: [] };
+  const result = { created: 0, updated: 0, errors: [], temporaryPasswords: [] };
 
   // map รหัสสาขา → id (ใช้ทั้ง employees และ holidays)
   let branchMap = new Map();
@@ -106,13 +107,22 @@ export async function POST(request) {
         if (e) { result.errors.push(`แถว ${i + 2} (${empId}): ${e.message}`); continue; }
         result.updated++;
       } else {
-        const password = str(r.password) || 'emp123';
+        // No fixed default: a password column is optional; otherwise generate a temporary one.
+        // Every imported account must change its password at first login.
+        const given = str(r.password);
+        if (given) {
+          const invalid = validateNewPassword(given, { username: userRow.username, employeeId: empId });
+          if (invalid) { result.errors.push(`แถว ${i + 2} (${empId}): ${invalid}`); continue; }
+        }
+        const password = given || generateTempPassword();
         const { error: e } = await supabase.from('users').insert({
           id: `user-${Date.now()}-${i}`,
           password: bcrypt.hashSync(password, 10),
+          must_change_password: true,
           ...userRow,
         });
         if (e) { result.errors.push(`แถว ${i + 2} (${empId}): ${e.message}`); continue; }
+        if (!given) result.temporaryPasswords.push({ employeeId: empId, username: userRow.username, password });
         result.created++;
       }
 
@@ -140,5 +150,5 @@ export async function POST(request) {
   }
 
   await addAuditEntry({ user: user.name, action: `นำเข้าข้อมูล ${type} (ใหม่ ${result.created}, อัปเดต ${result.updated})`, channel: 'HR' });
-  return NextResponse.json(result);
+  return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
 }

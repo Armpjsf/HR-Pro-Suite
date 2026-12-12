@@ -19,6 +19,11 @@ export default function LoginPage() {
     const storedUser = localStorage.getItem('hr-user');
     const u = storedUser ? JSON.parse(storedUser) : null;
     if (storedUser) {
+      const me = await fetch('/api/auth/me').catch(() => null);
+      if (me?.ok && (await me.json()).mustChangePassword) {
+        router.push('/change-password');
+        return;
+      }
       const res = await fetch('/api/hr/access', { headers: { } });
       if (res.ok) {
         const d = await res.json();
@@ -67,6 +72,10 @@ export default function LoginPage() {
       }
       localStorage.setItem('hr-user', JSON.stringify(data.user));
       localStorage.removeItem('hr-token');
+      if (data.user?.mustChangePassword) {
+        router.push('/change-password');
+        return;
+      }
       await redirectByAccess();
     } catch {
       setError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาลองใหม่อีกครั้ง');

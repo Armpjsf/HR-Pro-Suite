@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { requireRole } from '@/lib/auth';
 import { getUsers, saveUsers, addAuditEntry } from '@/lib/db';
+import { supabase } from '@/lib/supabase';
+import { validateNewPassword } from '@/lib/passwords';
 
 function sanitize(user) {
   const { password, passwordPlain, ...safe } = user;
@@ -37,12 +39,8 @@ export async function POST(request) {
       );
     }
 
-    if (password.length < 6) {
-      return NextResponse.json(
-        { error: 'รหัสผ่านต้องยาวอย่างน้อย 6 ตัวอักษร' },
-        { status: 400 }
-      );
-    }
+    const passwordError = validateNewPassword(password, { username });
+    if (passwordError) return NextResponse.json({ error: passwordError }, { status: 400 });
 
     // อนุญาต role กำหนดเองได้ (เช่น accounting, manager) — สิทธิ์คุมที่หน้าตั้งค่าสิทธิ์
     if (!role || typeof role !== 'string' || !/^[a-z0-9_-]{2,20}$/i.test(role)) {
@@ -80,6 +78,7 @@ export async function POST(request) {
 
     users.push(newUser);
     await saveUsers(users);
+    await supabase.from('users').update({ must_change_password: true }).eq('id', newUser.id);
     await addAuditEntry({ user: admin.name, action: `เพิ่มผู้ใช้ "${name}"`, channel: 'PWA' });
 
     return NextResponse.json({ success: true, user: sanitize(newUser) });

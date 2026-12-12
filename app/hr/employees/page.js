@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { exportExcel, printPDF, authHeaders } from '@/components/hr/exportUtils';
-import { confirmDialog } from '@/components/ui/ConfirmDialog';
+import { confirmDialog, alertDialog } from '@/components/ui/ConfirmDialog';
 
 const AVATAR_COLORS = ['#6d5ef5', '#0ea5e9', '#10b981', '#f97316', '#ec4899', '#8b5cf6', '#14b8a6'];
 
@@ -243,6 +243,13 @@ export default function EmployeesPage() {
         return;
       }
       showToast(data.message || 'เพิ่มพนักงานสำเร็จแล้ว');
+      if (data.temporaryPassword) {
+        await alertDialog({
+          title: 'รหัสผ่านชั่วคราว (แสดงครั้งเดียว)',
+          message: `Username: ${data.username}\nรหัสผ่านชั่วคราว: ${data.temporaryPassword}\n\nกรุณาแจ้งพนักงาน ระบบจะบังคับให้ตั้งรหัสผ่านใหม่เมื่อเข้าสู่ระบบครั้งแรก`,
+          type: 'info',
+        });
+      }
       setIsAdding(false);
       load();
     } catch {
@@ -801,8 +808,8 @@ export default function EmployeesPage() {
                     <input className="hr-input" value={addForm.username} onChange={(e) => setAddForm(p => ({ ...p, username: e.target.value }))} placeholder="auto" />
                   </div>
                   <div className="hr-field">
-                    <label>รหัสผ่าน (เริ่มต้น 123456)</label>
-                    <input className="hr-input" type="password" value={addForm.password} onChange={(e) => setAddForm(p => ({ ...p, password: e.target.value }))} placeholder="123456" />
+                    <label>รหัสผ่านชั่วคราว (เว้นว่าง = ระบบสุ่มให้)</label>
+                    <input className="hr-input" type="password" value={addForm.password} onChange={(e) => setAddForm(p => ({ ...p, password: e.target.value }))} placeholder="สุ่มอัตโนมัติ" autoComplete="new-password" />
                   </div>
                 </div>
               </div>

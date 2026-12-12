@@ -6,6 +6,7 @@ import { getUserFromRequest } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { currentLeaveYear, legacyLeaveRows } from '@/lib/leave-balances';
 import { getTenantCompanyProfile } from '@/lib/company';
+import { generateTempPassword, validateNewPassword } from '@/lib/passwords';
 import { getDeploymentTenantId } from '@/lib/deployment-tenant';
 
 // ฟิลด์อ่อนไหว — เห็นได้เฉพาะคนที่มีสิทธิ์เมนู "พนักงาน"
@@ -162,7 +163,14 @@ export async function POST(request) {
       return NextResponse.json({ error: `Username ${finalUsername} มีผู้ใช้งานแล้ว` }, { status: 409 });
     }
 
-    const finalPassword = password && password.length >= 6 ? password : '123456';
+    // No fixed default password: generate a one-time temporary one unless HR typed a password.
+    // Either way the employee must choose their own password at first login.
+    const hrChoseOwn = typeof password === 'string' && password.length > 0;
+    if (hrChoseOwn) {
+      const invalid = validateNewPassword(password, { username: finalUsername, employeeId: empId });
+      if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
+    }
+    const finalPassword = hrChoseOwn ? password : generateTempPassword();
     const hash = bcrypt.hashSync(finalPassword, 10);
 
     // 1. Insert users
@@ -180,6 +188,7 @@ export async function POST(request) {
       manager_id: managerId || null,
       avatar: role === 'admin' ? '👑' : role === 'hr' ? '👩‍💼' : '👤',
       status: 'active',
+      must_change_password: true,
     };
     const { error: uErr } = await supabase.from('users').insert(userRow);
     if (uErr) return NextResponse.json({ error: uErr.message }, { status: 500 });
@@ -240,8 +249,11 @@ export async function POST(request) {
     return NextResponse.json({
       success: true,
       employeeId: empId,
+      username: finalUsername,
+      // Shown once so HR can hand it over; never stored in plain text.
+      temporaryPassword: hrChoseOwn ? undefined : finalPassword,
       message: `เพิ่มพนักงาน ${name} (${empId}) สำเร็จ`,
-    });
+    }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
     console.error('Create employee error:', err);
     return NextResponse.json({ error: 'เกิดข้อผิดพลาดในการสร้างพนักงาน' }, { status: 500 });

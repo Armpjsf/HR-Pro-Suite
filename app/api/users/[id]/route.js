@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { requireRole } from '@/lib/auth';
 import { getUsers, saveUsers, addAuditEntry } from '@/lib/db';
+import { supabase } from '@/lib/supabase';
+import { validateNewPassword } from '@/lib/passwords';
 
 function sanitize(user) {
   const { password, passwordPlain, ...safe } = user;
@@ -36,6 +38,7 @@ export async function PUT(request, { params }) {
     }
 
     const updated = { ...users[index] };
+    let resetPassword = false;
     if (name) updated.name = name;
     if (username) updated.username = username;
     if (role) {
@@ -46,17 +49,18 @@ export async function PUT(request, { params }) {
     if (email !== undefined) updated.email = email;
     if (branchId !== undefined) updated.branchId = branchId ? Number(branchId) : null;
     if (password) {
-      if (password.length < 6) {
-        return NextResponse.json(
-          { error: 'รหัสผ่านต้องยาวอย่างน้อย 6 ตัวอักษร' },
-          { status: 400 }
-        );
-      }
+      const passwordError = validateNewPassword(password, { username: updated.username, employeeId: updated.employeeId });
+      if (passwordError) return NextResponse.json({ error: passwordError }, { status: 400 });
+      resetPassword = true;
       updated.password = bcrypt.hashSync(password, 10);
     }
 
     users[index] = updated;
     await saveUsers(users);
+    // A password set by an admin is temporary — except when admins edit their own account.
+    if (resetPassword && updated.id !== admin.id) {
+      await supabase.from('users').update({ must_change_password: true }).eq('id', updated.id);
+    }
     await addAuditEntry({ user: admin.name, action: `แก้ไขผู้ใช้ "${updated.name}"`, channel: 'PWA' });
 
     return NextResponse.json({ success: true, user: sanitize(updated) });

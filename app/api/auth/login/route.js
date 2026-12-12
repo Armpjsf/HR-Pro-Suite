@@ -58,6 +58,7 @@ export async function POST(request) {
         employeeId: user.employeeId,
         department: user.department,
         avatar: user.avatar,
+        mustChangePassword: user.mustChangePassword === true,
       },
     });
 

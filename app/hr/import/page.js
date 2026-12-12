@@ -4,13 +4,14 @@ import { useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { authHeaders } from '@/components/hr/exportUtils';
 import { AppIcon } from '@/components/ui/Icons';
+import { downloadCredentials } from '@/components/hr/credentialsCsv';
 
 const TYPES = {
   employees: {
     label: 'พนักงาน',
     headers: ['employee_id', 'name', 'username', 'password', 'name_en', 'email', 'role', 'department', 'branch_code', 'position', 'start_date', 'salary', 'national_id', 'bank_name', 'bank_account', 'tax_id', 'birth_date'],
-    sample: ['EMP-0001', 'สมชาย ใจดี', 'emp0001', 'emp123', 'Somchai', 'somchai@example.com', 'employee', 'ปฏิบัติการขนส่ง', 'URT', 'พนักงานขับรถ', '2026-01-15', 18000, '1234567890123', 'กสิกรไทย', '123-4-56789-0', '', '1995-05-20'],
-    note: 'employee_id + name จำเป็น · ไม่ใส่ password = emp123 · branch_code ต้องตรงรหัสสาขาที่มี · ถ้ามี employee_id เดิมจะเป็นการอัปเดต (ไม่เปลี่ยนรหัสผ่าน)',
+    sample: ['EMP-0001', 'สมชาย ใจดี', 'emp0001', '', 'Somchai', 'somchai@example.com', 'employee', 'ปฏิบัติการขนส่ง', 'URT', 'พนักงานขับรถ', '2026-01-15', 18000, '1234567890123', 'กสิกรไทย', '123-4-56789-0', '', '1995-05-20'],
+    note: 'employee_id + name จำเป็น · ไม่ใส่ password = ระบบสุ่มรหัสชั่วคราวให้ (ดาวน์โหลดได้หลังนำเข้า) · ทุกบัญชีใหม่ต้องตั้งรหัสผ่านใหม่ตอนเข้าครั้งแรก · branch_code ต้องตรงรหัสสาขาที่มี · ถ้ามี employee_id เดิมจะเป็นการอัปเดต (ไม่เปลี่ยนรหัสผ่าน)',
   },
   branches: {
     label: 'สาขา',
@@ -128,6 +129,14 @@ export default function ImportPage() {
             <AppIcon name={result.errors.length ? 'alert-triangle' : 'check-circle'} size={18} />
             <span>ผลการนำเข้า: เพิ่มใหม่ {result.created} · อัปเดต {result.updated} · ผิดพลาด {result.errors.length}</span>
           </div>
+          {result.temporaryPasswords?.length > 0 && (
+            <div style={{ marginTop: 8, fontSize: 13 }}>
+              <button type="button" className="hr-btn hr-btn-primary" onClick={() => downloadCredentials(result.temporaryPasswords)}>
+                ดาวน์โหลดรหัสผ่านชั่วคราว ({result.temporaryPasswords.length} บัญชี)
+              </button>
+              <span style={{ marginLeft: 8, color: '#9A3412' }}>แสดงครั้งเดียว — ระบบไม่เก็บรหัสนี้ไว้ ควรเก็บไฟล์ให้ปลอดภัยและลบหลังแจกจ่าย</span>
+            </div>
+          )}
           {result.errors.length > 0 && (
             <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 13, color: '#B91C1C' }}>
               {result.errors.slice(0, 20).map((e, i) => <li key={i}>{e}</li>)}
