@@ -1,9 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { authHeaders } from '@/components/hr/exportUtils';
+import {
+  exportExcel,
+  exportCSV,
+  buildExportFilename,
+  buildFilterSubtitle,
+  authHeaders,
+} from '@/components/hr/exportUtils';
+import { AppIcon } from '@/components/ui/Icons';
 import { confirmDialog } from '@/components/ui/ConfirmDialog';
 
 const ROLE_BADGES = {
@@ -12,6 +19,20 @@ const ROLE_BADGES = {
   employee: 'gray',
   accounting: 'blue',
   manager: 'green',
+};
+
+const ROLE_LABELS = {
+  employee: 'พนักงานทั่วไป (employee)',
+  hr: 'ฝ่ายบุคคล (hr)',
+  manager: 'ผู้จัดการ / หัวหน้างาน (manager)',
+  accounting: 'ฝ่ายบัญชี / การเงิน (accounting)',
+  admin: 'ผู้ดูแลระบบ (admin)',
+};
+
+const STATUS_LABELS = {
+  active: 'ใช้งานอยู่',
+  resigned: 'พ้นสภาพ',
+  suspended: 'ระงับ',
 };
 
 function badgeColor(role) {
@@ -47,6 +68,10 @@ export default function UsersPage() {
   const [formBranchId, setFormBranchId] = useState('');
   const [departments, setDepartments] = useState([]);
   const [branches, setBranches] = useState([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('all');
+  const [lineSearch, setLineSearch] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   const loadData = useCallback(async () => {
     const [usersRes, lineRes, depRes, branchRes] = await Promise.all([
@@ -203,9 +228,97 @@ export default function UsersPage() {
     await loadData();
   }
 
-  if (!currentUser) return null;
+  const lineEntries = useMemo(() => Object.entries(lineMappings), [lineMappings]);
 
-  const lineEntries = Object.entries(lineMappings);
+  const roleOptions = useMemo(() => {
+    const roles = new Set(['employee', 'hr', 'manager', 'accounting', 'admin']);
+    for (const u of users) {
+      if (u.role) roles.add(u.role);
+    }
+    return [...roles];
+  }, [users]);
+
+  const branchName = useCallback((id) => {
+    if (!id) return '-';
+    const b = branches.find((x) => String(x.id) === String(id));
+    return b ? `${b.code} · ${b.name}` : String(id);
+  }, [branches]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return users.filter((u) => {
+      if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+      if (!q) return true;
+      return [u.username, u.name, u.employeeId, u.email, u.department]
+        .some((v) => String(v || '').toLowerCase().includes(q));
+    });
+  }, [users, roleFilter, userSearch]);
+
+  const filteredLineEntries = useMemo(() => {
+    const q = lineSearch.trim().toLowerCase();
+    if (!q) return lineEntries;
+    return lineEntries.filter(([lineId, info]) =>
+      [lineId, info?.name, info?.employeeId, info?.role]
+        .some((v) => String(v || '').toLowerCase().includes(q))
+    );
+  }, [lineEntries, lineSearch]);
+
+  // NEVER export passwords or password hashes
+  const userExportCols = useMemo(() => [
+    { key: 'username', label: 'Username' },
+    { key: 'name', label: 'ชื่อ-นามสกุล' },
+    { key: 'role', label: 'บทบาท' },
+    { key: 'employeeId', label: 'รหัสพนักงาน' },
+    {
+      key: 'branchId',
+      label: 'สาขา',
+      format: (v) => branchName(v),
+      exportValue: (row) => branchName(row.branchId),
+    },
+    {
+      key: 'status',
+      label: 'สถานะ',
+      format: (v) => STATUS_LABELS[v || 'active'] || v || 'ใช้งานอยู่',
+      exportValue: (row) => STATUS_LABELS[row.status || 'active'] || row.status || 'ใช้งานอยู่',
+    },
+  ], [branchName]);
+
+  function getExportMeta() {
+    const filterState = {
+      search: userSearch,
+      status: roleFilter,
+      statusLabel: roleFilter !== 'all' ? `บทบาท: ${roleFilter}` : undefined,
+    };
+    const filename = buildExportFilename('users', { search: userSearch });
+    const subParts = [];
+    if (roleFilter !== 'all') subParts.push(`บทบาท: ${roleFilter}`);
+    if (userSearch.trim()) subParts.push(`ค้นหา: ${userSearch.trim()}`);
+    return {
+      filename: roleFilter !== 'all' ? `${filename}_${roleFilter}` : filename,
+      subtitle: subParts.join(' | ') || buildFilterSubtitle(filterState),
+    };
+  }
+
+  async function handleExportExcel() {
+    if (filteredUsers.length === 0 || exporting) return;
+    setExporting(true);
+    try {
+      const { filename, subtitle } = getExportMeta();
+      await exportExcel(filteredUsers, userExportCols, filename, { subtitle });
+    } catch {
+      showToast('ส่งออก Excel ไม่สำเร็จ', 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function handleExportCsv() {
+    if (filteredUsers.length === 0) return;
+    const { filename } = getExportMeta();
+    exportCSV(filteredUsers, userExportCols, filename);
+  }
+
+  if (!currentUser) return null;
 
   return (
     <div>
@@ -234,79 +347,232 @@ export default function UsersPage() {
       <div className="hr-toolbar">
         <button className={`hr-tab${activeTab === 'users' ? ' active' : ''}`} onClick={() => setActiveTab('users')}>👥 ผู้ใช้ระบบ</button>
         <button className={`hr-tab${activeTab === 'line' ? ' active' : ''}`} onClick={() => setActiveTab('line')}>📱 LINE Mapping</button>
-        <button className="hr-btn hr-btn-primary" onClick={openAdd}>+ เพิ่มผู้ใช้</button>
+        <div style={{ display: 'flex', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
+          {activeTab === 'users' && (
+            <>
+              <button
+                type="button"
+                className="hr-btn"
+                onClick={handleExportExcel}
+                disabled={filteredUsers.length === 0 || exporting}
+              >
+                <AppIcon name="download" size={14} /> {exporting ? 'กำลังส่งออก...' : 'ส่งออก Excel'}
+              </button>
+              <button
+                type="button"
+                className="hr-btn"
+                onClick={handleExportCsv}
+                disabled={filteredUsers.length === 0}
+              >
+                <AppIcon name="download" size={14} /> CSV
+              </button>
+            </>
+          )}
+          <button className="hr-btn hr-btn-primary" onClick={openAdd}>+ เพิ่มผู้ใช้</button>
+        </div>
       </div>
 
       {activeTab === 'users' && (
-        <div className="hr-table-wrap">
-          <table className="hr-table">
-            <thead>
-              <tr>
-                <th>ผู้ใช้</th>
-                <th>Username</th>
-                <th>บทบาท</th>
-                <th>แผนก</th>
-                <th>รหัสพนักงาน</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((user) => (
-                <tr key={user.id}>
-                  <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <span style={{ fontSize: 20 }}>{user.avatar || '👤'}</span>
-                      <div>
-                        <div style={{ fontWeight: 700 }}>{user.name}</div>
-                        <div style={{ fontSize: 12, color: '#9aa1b5' }}>{user.email || '-'}</div>
-                      </div>
-                    </div>
-                  </td>
-                  <td><code>{user.username}</code></td>
-                  <td><span className={`hr-badge hr-badge-${badgeColor(user.role)}`}>{user.role}</span></td>
-                  <td>{user.department || '-'}</td>
-                  <td>{user.employeeId || '-'}</td>
-                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                    <button className="hr-btn hr-btn-icon" title="แก้ไข" onClick={() => openEdit(user)}>✏️</button>
-                    <button className="hr-btn hr-btn-icon hr-btn-danger" title="ลบ" disabled={user.id === currentUser.id} onClick={() => deleteUser(user)} style={{ marginLeft: 6 }}>🗑️</button>
-                  </td>
-                </tr>
+        <>
+          <div
+            className="hr-no-print"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 8,
+              padding: '10px 14px',
+              marginBottom: 14,
+              background: '#FFFFFF',
+              border: '1px solid var(--hr-border)',
+              borderRadius: 14,
+              boxShadow: 'var(--hr-shadow)',
+            }}
+          >
+            <div className="hr-search-box" style={{ minWidth: 220 }}>
+              <span className="hr-search-icon" aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                <AppIcon name="search" size={15} />
+              </span>
+              <input
+                className="hr-search"
+                placeholder="ค้นหา username/ชื่อ/รหัสพนักงาน..."
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+              />
+              {userSearch && (
+                <button
+                  type="button"
+                  className="hr-search-clear"
+                  onClick={() => setUserSearch('')}
+                  aria-label="ล้างคำค้นหา"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <select
+              aria-label="กรองตามบทบาท"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value)}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 9,
+                border: '1px solid var(--hr-border-solid)',
+                background: '#F9F9FB',
+                fontSize: 12.5,
+                fontFamily: 'inherit',
+                color: 'var(--hr-text)',
+              }}
+            >
+              <option value="all">ทุกบทบาท</option>
+              {roleOptions.map((r) => (
+                <option key={r} value={r}>{ROLE_LABELS[r] || r}</option>
               ))}
-            </tbody>
-          </table>
-          {users.length === 0 && <div className="hr-empty">ยังไม่มีข้อมูล</div>}
-        </div>
+            </select>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
+              <span className="hr-badge hr-badge-blue">
+                แสดง {filteredUsers.length.toLocaleString('th-TH')} / {users.length.toLocaleString('th-TH')} รายการ
+              </span>
+              {(userSearch || roleFilter !== 'all') && (
+                <button
+                  type="button"
+                  className="hr-btn"
+                  onClick={() => { setUserSearch(''); setRoleFilter('all'); }}
+                  style={{ padding: '5px 10px', fontSize: 12 }}
+                >
+                  <AppIcon name="x" size={13} /> ล้างตัวกรอง
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="hr-table-wrap">
+            <table className="hr-table">
+              <thead>
+                <tr>
+                  <th>ผู้ใช้</th>
+                  <th>Username</th>
+                  <th>บทบาท</th>
+                  <th>แผนก</th>
+                  <th>รหัสพนักงาน</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredUsers.map((user) => (
+                  <tr key={user.id}>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <span style={{ fontSize: 20 }}>{user.avatar || '👤'}</span>
+                        <div>
+                          <div style={{ fontWeight: 700 }}>{user.name}</div>
+                          <div style={{ fontSize: 12, color: '#9aa1b5' }}>{user.email || '-'}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td><code>{user.username}</code></td>
+                    <td><span className={`hr-badge hr-badge-${badgeColor(user.role)}`}>{user.role}</span></td>
+                    <td>{user.department || '-'}</td>
+                    <td>{user.employeeId || '-'}</td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button className="hr-btn hr-btn-icon" title="แก้ไข" onClick={() => openEdit(user)}>✏️</button>
+                      <button className="hr-btn hr-btn-icon hr-btn-danger" title="ลบ" disabled={user.id === currentUser.id} onClick={() => deleteUser(user)} style={{ marginLeft: 6 }}>🗑️</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {filteredUsers.length === 0 && <div className="hr-empty">{users.length === 0 ? 'ยังไม่มีข้อมูล' : 'ไม่พบผู้ใช้ตามตัวกรอง'}</div>}
+          </div>
+        </>
       )}
 
       {activeTab === 'line' && (
-        <div className="hr-table-wrap">
-          <table className="hr-table">
-            <thead>
-              <tr>
-                <th>LINE User ID</th>
-                <th>พนักงาน</th>
-                <th>บทบาท</th>
-                <th>วันที่ลงทะเบียน</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {lineEntries.map(([lineId, info]) => (
-                <tr key={lineId}>
-                  <td><code>{lineId.slice(0, 16)}...</code></td>
-                  <td>
-                    <div style={{ fontWeight: 700 }}>{info.name}</div>
-                    <div style={{ fontSize: 12, color: '#9aa1b5' }}>{info.employeeId}</div>
-                  </td>
-                  <td><span className={`hr-badge hr-badge-${badgeColor(info.role)}`}>{info.role}</span></td>
-                  <td>{info.registeredAt ? new Date(info.registeredAt).toLocaleDateString('th-TH') : '-'}</td>
-                  <td style={{ textAlign: 'right' }}><button className="hr-btn hr-btn-danger" onClick={() => unlinkLine(lineId)}>ยกเลิก</button></td>
+        <>
+          <div
+            className="hr-no-print"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 8,
+              padding: '10px 14px',
+              marginBottom: 14,
+              background: '#FFFFFF',
+              border: '1px solid var(--hr-border)',
+              borderRadius: 14,
+              boxShadow: 'var(--hr-shadow)',
+            }}
+          >
+            <div className="hr-search-box" style={{ minWidth: 220 }}>
+              <span className="hr-search-icon" aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center' }}>
+                <AppIcon name="search" size={15} />
+              </span>
+              <input
+                className="hr-search"
+                placeholder="ค้นหาชื่อ/รหัสพนักงาน/LINE User ID..."
+                value={lineSearch}
+                onChange={(e) => setLineSearch(e.target.value)}
+              />
+              {lineSearch && (
+                <button
+                  type="button"
+                  className="hr-search-clear"
+                  onClick={() => setLineSearch('')}
+                  aria-label="ล้างคำค้นหา"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
+              <span className="hr-badge hr-badge-blue">
+                แสดง {filteredLineEntries.length.toLocaleString('th-TH')} / {lineEntries.length.toLocaleString('th-TH')} รายการ
+              </span>
+              {lineSearch && (
+                <button
+                  type="button"
+                  className="hr-btn"
+                  onClick={() => setLineSearch('')}
+                  style={{ padding: '5px 10px', fontSize: 12 }}
+                >
+                  <AppIcon name="x" size={13} /> ล้างตัวกรอง
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="hr-table-wrap">
+            <table className="hr-table">
+              <thead>
+                <tr>
+                  <th>LINE User ID</th>
+                  <th>พนักงาน</th>
+                  <th>บทบาท</th>
+                  <th>วันที่ลงทะเบียน</th>
+                  <th></th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          {lineEntries.length === 0 && <div className="hr-empty">ยังไม่มีพนักงานผูกบัญชี LINE</div>}
-        </div>
+              </thead>
+              <tbody>
+                {filteredLineEntries.map(([lineId, info]) => (
+                  <tr key={lineId}>
+                    <td><code>{lineId.slice(0, 16)}...</code></td>
+                    <td>
+                      <div style={{ fontWeight: 700 }}>{info.name}</div>
+                      <div style={{ fontSize: 12, color: '#9aa1b5' }}>{info.employeeId}</div>
+                    </td>
+                    <td><span className={`hr-badge hr-badge-${badgeColor(info.role)}`}>{info.role}</span></td>
+                    <td>{info.registeredAt ? new Date(info.registeredAt).toLocaleDateString('th-TH') : '-'}</td>
+                    <td style={{ textAlign: 'right' }}><button className="hr-btn hr-btn-danger" onClick={() => unlinkLine(lineId)}>ยกเลิก</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {filteredLineEntries.length === 0 && <div className="hr-empty">{lineEntries.length === 0 ? 'ยังไม่มีพนักงานผูกบัญชี LINE' : 'ไม่พบข้อมูลตามคำค้นหา'}</div>}
+          </div>
+        </>
       )}
 
       {showModal && (

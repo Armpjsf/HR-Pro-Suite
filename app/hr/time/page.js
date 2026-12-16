@@ -9,6 +9,20 @@ export default function TimePage() {
         resource: 'time',
         exportName: 'time_records',
         searchPlaceholder: 'ค้นหารหัสพนักงาน...',
+        dateField: 'work_date',
+        summaryBuilder: (rows) => {
+          const normal = rows.filter((r) => r.status === 'normal' || r.status === 'present').length;
+          const late = rows.filter((r) => r.status === 'late').length;
+          const absent = rows.filter((r) => r.status === 'absent').length;
+          const leave = rows.filter((r) => r.status === 'leave' || r.status === 'half_leave').length;
+          return [
+            { label: 'ทั้งหมด', value: `${rows.length.toLocaleString('th-TH')} รายการ` },
+            { label: 'ปกติ', value: `${normal.toLocaleString('th-TH')} รายการ`, tone: 'green' },
+            { label: 'สาย', value: `${late.toLocaleString('th-TH')} รายการ`, tone: 'amber' },
+            { label: 'ขาด', value: `${absent.toLocaleString('th-TH')} รายการ`, tone: 'red' },
+            { label: 'ลา', value: `${leave.toLocaleString('th-TH')} รายการ`, tone: 'blue' },
+          ];
+        },
         columns: [
           { key: 'employee_id', label: 'พนักงาน' },
           { key: 'work_date', label: 'วันที่' },

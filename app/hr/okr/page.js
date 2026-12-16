@@ -9,6 +9,7 @@ export default function OkrPage() {
         resource: 'okr',
         exportName: 'okrs',
         searchPlaceholder: 'ค้นหา Objective...',
+        periodField: 'period',
         columns: [
           { key: 'employee_id', label: 'พนักงาน' },
           { key: 'objective', label: 'Objective' },

@@ -36,6 +36,15 @@ export default function SocialSecurityPage() {
         resource: 'social-security',
         exportName: 'social_security',
         searchPlaceholder: 'ค้นหารหัส/ชื่อพนักงาน/เลข ปกส. ...',
+        employeeFilter: true,
+        departmentFilter: true,
+        summaryBuilder: (rows) => {
+          const totalContribution = rows.reduce((sum, r) => sum + (Number(r.monthly_contribution) || 0), 0);
+          return [
+            { label: 'จำนวนผู้ประกันตน', value: `${rows.length.toLocaleString('th-TH')} คน` },
+            { label: 'ยอดเงินสมทบรวม/เดือน', value: `฿${totalContribution.toLocaleString('th-TH')}`, tone: 'blue' },
+          ];
+        },
         headerExtra: periods.length > 0 && (
           <div className="hr-card" style={{ marginBottom: 14, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
             <div style={{ fontWeight: 700, fontSize: 14, color: '#1e293b', marginBottom: 10 }}>

@@ -1,7 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { exportExcel, printPDF, authHeaders } from './exportUtils';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  exportExcel,
+  exportCSV,
+  buildExportFilename,
+  buildFilterSubtitle,
+  printPDF,
+  authHeaders,
+} from './exportUtils';
 import { AppIcon } from '@/components/ui/Icons';
 import { confirmDialog } from '@/components/ui/ConfirmDialog';
 import useDialogFocus from '@/components/ui/useDialogFocus';
@@ -23,6 +30,84 @@ function formatWeekdays(value) {
   return days.map((day) => byValue.get(day) || day).join(', ');
 }
 
+function getBangkokTodayYmd() {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Bangkok',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+}
+
+function getQuickDatePresets() {
+  const todayStr = getBangkokTodayYmd();
+  const [y, m, d] = todayStr.split('-').map(Number);
+  const utcToday = new Date(Date.UTC(y, m - 1, d));
+  const iso = (dt) => dt.toISOString().slice(0, 10);
+
+  const dow = utcToday.getUTCDay(); // 0=Sun..6=Sat
+  const diffToMon = dow === 0 ? -6 : 1 - dow;
+  const mon = new Date(utcToday);
+  mon.setUTCDate(utcToday.getUTCDate() + diffToMon);
+  const sun = new Date(mon);
+  sun.setUTCDate(mon.getUTCDate() + 6);
+
+  const monthEnd = new Date(Date.UTC(y, m, 0));
+  const prevM = m === 1 ? 12 : m - 1;
+  const prevY = m === 1 ? y - 1 : y;
+  const prevMonthEnd = new Date(Date.UTC(prevY, prevM, 0));
+
+  return [
+    { key: 'today', label: 'วันนี้', from: todayStr, to: todayStr },
+    { key: 'week', label: 'สัปดาห์นี้', from: iso(mon), to: iso(sun) },
+    { key: 'month', label: 'เดือนนี้', from: `${y}-${String(m).padStart(2, '0')}-01`, to: iso(monthEnd) },
+    { key: 'prev_month', label: 'เดือนก่อน', from: `${prevY}-${String(prevM).padStart(2, '0')}-01`, to: iso(prevMonthEnd) },
+    { key: 'year', label: 'ปีนี้', from: `${y}-01-01`, to: `${y}-12-31` },
+  ];
+}
+
+function toRowDateKey(val) {
+  if (!val) return '';
+  const str = String(val).trim();
+  if (!str) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  if (str.includes('T')) {
+    const dt = new Date(str);
+    if (!Number.isNaN(dt.getTime())) {
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Bangkok',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(dt);
+      } catch {
+        return str.slice(0, 10);
+      }
+    }
+  }
+  return str.slice(0, 10);
+}
+
+const SUMMARY_TONE_STYLES = {
+  blue: { bg: 'rgba(0, 122, 255, 0.08)', border: 'rgba(0, 122, 255, 0.22)', text: '#0062CC' },
+  green: { bg: 'rgba(52, 199, 89, 0.10)', border: 'rgba(52, 199, 89, 0.28)', text: '#15803D' },
+  yellow: { bg: 'rgba(255, 149, 0, 0.10)', border: 'rgba(255, 149, 0, 0.28)', text: '#B45309' },
+  amber: { bg: 'rgba(255, 149, 0, 0.10)', border: 'rgba(255, 149, 0, 0.28)', text: '#B45309' },
+  orange: { bg: 'rgba(255, 149, 0, 0.10)', border: 'rgba(255, 149, 0, 0.28)', text: '#B45309' },
+  red: { bg: 'rgba(255, 59, 48, 0.09)', border: 'rgba(255, 59, 48, 0.25)', text: '#C81E1E' },
+  purple: { bg: 'rgba(88, 86, 214, 0.09)', border: 'rgba(88, 86, 214, 0.24)', text: '#4F46E5' },
+  gray: { bg: '#F8FAFC', border: 'rgba(60, 60, 67, 0.12)', text: '#0F172A' },
+};
+
 /**
  * ตาราง CRUD อเนกประสงค์สำหรับทุกหน้า /hr — Apple iOS / iPadOS Design System
  * พร้อมระบบ Multi-Select Bulk Actions & SVG Icons
@@ -37,12 +122,27 @@ export default function ResourceTable({ config }) {
     rowFilter, onItemsChange,
     statusFilter = true,
     emptyHint,
+    dateField,
+    endDateField,
+    periodField,
+    employeeFilter,
+    departmentFilter,
+    summaryBuilder,
+    onFilterChange,
+    refreshTrigger,
+    showCsvExport = true,
   } = config;
 
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusTab, setStatusTab] = useState('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [selectedEmployee, setSelectedEmployee] = useState('all');
+  const [selectedDepartment, setSelectedDepartment] = useState('all');
+  const [selectedPeriod, setSelectedPeriod] = useState('all');
+  const [exporting, setExporting] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({});
@@ -53,6 +153,7 @@ export default function ResourceTable({ config }) {
   const [bulkProcessing, setBulkProcessing] = useState(false);
   const [bulkFailures, setBulkFailures] = useState([]);
   const searchTimer = useRef(null);
+  const searchRef = useRef('');
   const modalRef = useRef(null);
   const initialForm = useRef('');
   const requestClose = useCallback(async () => {
@@ -70,7 +171,16 @@ export default function ResourceTable({ config }) {
   const load = useCallback(async (q = '', preserveSelection = false) => {
     setLoading(true);
     try {
-      const url = `/api/hr/${resource}${q ? `?q=${encodeURIComponent(q)}` : ''}`;
+      const params = new URLSearchParams();
+      if (q) params.set('q', q);
+      if (dateField && (dateFrom || dateTo)) {
+        params.set('dateCol', dateField);
+        if (endDateField) params.set('endDateCol', endDateField);
+        if (dateFrom) params.set('from', dateFrom);
+        if (dateTo) params.set('to', dateTo);
+      }
+      const qs = params.toString();
+      const url = `/api/hr/${resource}${qs ? `?${qs}` : ''}`;
       const res = await fetch(url, { headers: authHeaders() });
       const data = await res.json();
       if (res.ok) {
@@ -82,10 +192,20 @@ export default function ResourceTable({ config }) {
       showToast('เชื่อมต่อไม่สำเร็จ', 'error');
     }
     setLoading(false);
-  }, [resource, showToast]);
+  }, [resource, showToast, dateField, endDateField, dateFrom, dateTo]);
 
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(searchRef.current); }, [load]);
+
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+
+  useEffect(() => {
+    if (refreshTrigger > 0) {
+      loadRef.current(searchRef.current);
+    }
+  }, [refreshTrigger]);
 
   // ติดตาม active branch สำหรับกรองข้อมูลทุกตาราง
   const [activeBranch, setActiveBranch] = useState(
@@ -97,17 +217,19 @@ export default function ResourceTable({ config }) {
     return () => window.removeEventListener('hr-branch-change', handleBranch);
   }, []);
 
-  // โหลดรายชื่อพนักงานเมื่อมี field หรือ column ที่เกี่ยวกับ employee
+  // โหลดรายชื่อพนักงานเมื่อมี field หรือ column ที่เกี่ยวกับ employee หรือเปิดใช้ตัวกรองพนักงาน/แผนก
   const needEmployees =
     fields?.some((f) => f.type === 'employee') ||
     columns?.some((c) => c.key === 'employee_id' || c.employeeLookup);
+  const showEmployeeFilter = employeeFilter !== undefined ? Boolean(employeeFilter) : Boolean(needEmployees);
+  const showDepartmentFilter = departmentFilter !== undefined ? Boolean(departmentFilter) : Boolean(needEmployees);
   useEffect(() => {
-    if (!needEmployees) return;
+    if (!needEmployees && !showEmployeeFilter && !showDepartmentFilter) return;
     fetch('/api/hr/employees', { headers: authHeaders() })
       .then((r) => r.json())
       .then((d) => setEmployees(d.employees || []))
       .catch(() => {});
-  }, [needEmployees]);
+  }, [needEmployees, showEmployeeFilter, showDepartmentFilter]);
 
   // โหลดรายชื่อสาขาเมื่อมี field type 'branch'
   const [branches, setBranches] = useState([]);
@@ -144,8 +266,27 @@ export default function ResourceTable({ config }) {
 
   function onSearch(value) {
     setSearch(value);
+    searchRef.current = value;
     clearTimeout(searchTimer.current);
     searchTimer.current = setTimeout(() => load(value), 300);
+  }
+
+  function clearFilters() {
+    const hadSearch = Boolean(search);
+    const hadDates = Boolean(dateFrom || dateTo);
+    clearTimeout(searchTimer.current);
+    searchRef.current = '';
+    setSearch('');
+    setStatusTab('all');
+    setDateFrom('');
+    setDateTo('');
+    setSelectedEmployee('all');
+    setSelectedDepartment('all');
+    setSelectedPeriod('all');
+    setSelectedIds(new Set());
+    if (hadSearch && !hadDates) {
+      load('');
+    }
   }
 
   function openAdd() {
@@ -385,40 +526,82 @@ export default function ResourceTable({ config }) {
   }
 
   const hasRowActions = canEdit || canDelete || renderActions;
-  const empMap = new Map((employees || []).map((e) => [e.employeeId, e]));
+  const empMap = useMemo(
+    () => new Map((employees || []).map((e) => [e.employeeId || e.employee_id, e])),
+    [employees]
+  );
   const statusCol = statusFilter ? columns.find((c) => c.key === 'status' && c.badge) : null;
   const canSelect = Boolean(statusCol || canDelete);
 
-  // กรองตามสาขา + rowFilter ภายนอก
-  const scopedItems = items.filter((row) => {
-    if (activeBranch !== 'all') {
-      if (row.branch_id !== undefined && row.branch_id !== null && row.branch_id !== '') {
-        if (String(row.branch_id) !== String(activeBranch)) return false;
-      } else if (row.employee_id) {
-        const emp = empMap.get(row.employee_id);
-        if (emp && emp.branchId && String(emp.branchId) !== String(activeBranch)) return false;
+  // กรองตามสาขา + งวด + พนักงาน + แผนก + ช่วงวันที่ + rowFilter ภายนอก
+  const scopedItems = useMemo(() => {
+    return items.filter((row) => {
+      if (activeBranch !== 'all') {
+        if (row.branch_id !== undefined && row.branch_id !== null && row.branch_id !== '') {
+          if (String(row.branch_id) !== String(activeBranch)) return false;
+        } else if (row.employee_id) {
+          const emp = empMap.get(row.employee_id);
+          if (emp && emp.branchId && String(emp.branchId) !== String(activeBranch)) return false;
+        }
       }
-    }
-    if (rowFilter && !rowFilter(row)) return false;
-    return true;
-  });
+      if (periodField && selectedPeriod !== 'all') {
+        if (String(row[periodField] || '') !== selectedPeriod) return false;
+      }
+      if (selectedEmployee !== 'all') {
+        if (String(row.employee_id || '') !== selectedEmployee) return false;
+      }
+      if (selectedDepartment !== 'all') {
+        const dept = row.department || empMap.get(row.employee_id)?.department || '';
+        if (dept !== selectedDepartment) return false;
+      }
+      if (dateField && (dateFrom || dateTo)) {
+        const startKey = toRowDateKey(row[dateField]);
+        if (!startKey) return false;
+        if (endDateField) {
+          const endKey = toRowDateKey(row[endDateField]) || startKey;
+          if (dateTo && startKey > dateTo) return false;
+          if (dateFrom && endKey < dateFrom) return false;
+        } else {
+          if (dateFrom && startKey < dateFrom) return false;
+          if (dateTo && startKey > dateTo) return false;
+        }
+      }
+      if (rowFilter && !rowFilter(row)) return false;
+      return true;
+    });
+  }, [
+    items,
+    activeBranch,
+    empMap,
+    periodField,
+    selectedPeriod,
+    selectedEmployee,
+    selectedDepartment,
+    dateField,
+    endDateField,
+    dateFrom,
+    dateTo,
+    rowFilter,
+  ]);
 
-  const filteredItems = scopedItems.filter((row) => {
-    if (statusCol && statusTab !== 'all' && String(row.status) !== statusTab) return false;
-    if (!search) return true;
-    const q = search.toLowerCase();
-    for (const c of columns) {
-      const v = row[c.key];
-      if (v !== undefined && v !== null && String(v).toLowerCase().includes(q)) return true;
-    }
-    if (row.employee_id) {
-      const emp = empMap.get(row.employee_id);
-      if (emp && ((emp.name && emp.name.toLowerCase().includes(q)) || (emp.department && emp.department.toLowerCase().includes(q)))) {
-        return true;
+  const filteredItems = useMemo(() => {
+    return scopedItems.filter((row) => {
+      if (statusCol && statusTab !== 'all' && String(row.status) !== statusTab) return false;
+      if (!search) return true;
+      const q = search.toLowerCase();
+      for (const c of columns) {
+        const v = row[c.key];
+        if (v !== undefined && v !== null && String(v).toLowerCase().includes(q)) return true;
       }
-    }
-    return false;
-  });
+      if (row.employee_id) {
+        const emp = empMap.get(row.employee_id);
+        if (emp && ((emp.name && emp.name.toLowerCase().includes(q)) || (emp.department && emp.department.toLowerCase().includes(q)))) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }, [scopedItems, statusCol, statusTab, search, columns, empMap]);
 
   // แจ้งรายการทั้งหมด (หลังกรองสาขา) ให้หน้าแม่ใช้ทำสรุป
   const onItemsRef = useRef(onItemsChange);
@@ -430,6 +613,171 @@ export default function ResourceTable({ config }) {
     if (onItemsRef.current) onItemsRef.current(items, { loading, activeBranch, empMap });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, loading, activeBranch, employees]);
+
+  const onFilterChangeRef = useRef(onFilterChange);
+  useEffect(() => {
+    onFilterChangeRef.current = onFilterChange;
+  }, [onFilterChange]);
+
+  useEffect(() => {
+    if (onFilterChangeRef.current) {
+      onFilterChangeRef.current(filteredItems, {
+        search,
+        statusTab,
+        activeBranch,
+        dateFrom,
+        dateTo,
+        selectedEmployee,
+        selectedDepartment,
+        selectedPeriod,
+      });
+    }
+  }, [
+    filteredItems,
+    search,
+    statusTab,
+    activeBranch,
+    dateFrom,
+    dateTo,
+    selectedEmployee,
+    selectedDepartment,
+    selectedPeriod,
+  ]);
+
+  const periodOptions = useMemo(() => {
+    if (!periodField) return [];
+    return [...new Set(items.map((r) => r[periodField]).filter(Boolean).map(String))].sort((a, b) =>
+      b.localeCompare(a)
+    );
+  }, [items, periodField]);
+
+  const branchEmployees = useMemo(() => {
+    if (activeBranch === 'all') return employees;
+    return employees.filter((e) => !e.branchId || String(e.branchId) === String(activeBranch));
+  }, [employees, activeBranch]);
+
+  const departmentOptions = useMemo(() => {
+    return [...new Set((employees || []).map((e) => e.department).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b, 'th')
+    );
+  }, [employees]);
+
+  const datePresets = useMemo(() => getQuickDatePresets(), []);
+
+  const hasActiveFilter = Boolean(
+    search ||
+      statusTab !== 'all' ||
+      dateFrom ||
+      dateTo ||
+      selectedEmployee !== 'all' ||
+      selectedDepartment !== 'all' ||
+      selectedPeriod !== 'all'
+  );
+  const showFilterBar = Boolean(dateField || periodField || showEmployeeFilter || showDepartmentFilter);
+
+  const summaryCards = useMemo(() => {
+    if (typeof summaryBuilder !== 'function') return [];
+    const res = summaryBuilder(filteredItems, { employees, empMap });
+    return Array.isArray(res) ? res : [];
+  }, [summaryBuilder, filteredItems, employees, empMap]);
+
+  const exportCols = useMemo(() => {
+    return columns.map((c) => {
+      if (c.exportValue) return c;
+      if (c.key === 'employee_id' || c.employeeLookup) {
+        return {
+          ...c,
+          format:
+            c.format ||
+            ((val) => {
+              if (!val) return '-';
+              const emp = empMap.get(val);
+              return emp ? `${val} · ${emp.name}` : val;
+            }),
+          exportValue: (row) => {
+            const val = row[c.key];
+            if (!val) return '';
+            const emp = empMap.get(val);
+            return emp ? `${val} · ${emp.name}` : val;
+          },
+        };
+      }
+      if (c.branchLookup) {
+        return {
+          ...c,
+          format:
+            c.format ||
+            ((val) => {
+              if (val === null || val === undefined || val === '') return 'ทุกสาขา';
+              const b = branches.find((x) => String(x.id) === String(val));
+              return b ? `${b.code} · ${b.name}` : val;
+            }),
+          exportValue: (row) => {
+            const val = row[c.key];
+            if (val === null || val === undefined || val === '') return 'ทุกสาขา';
+            const b = branches.find((x) => String(x.id) === String(val));
+            return b ? `${b.code} · ${b.name}` : val;
+          },
+        };
+      }
+      if (c.badgeLabels) {
+        return {
+          ...c,
+          exportValue: (row) => {
+            const val = row[c.key];
+            return c.badgeLabels[val] ?? val ?? '';
+          },
+        };
+      }
+      if (c.type === 'weekdays') {
+        return {
+          ...c,
+          exportValue: (row) => formatWeekdays(row[c.key]),
+        };
+      }
+      return c;
+    });
+  }, [columns, empMap, branches]);
+
+  function getExportFilterContext() {
+    const emp = selectedEmployee !== 'all' ? empMap.get(selectedEmployee) : null;
+    const branch = activeBranch !== 'all' ? branches.find((b) => String(b.id) === String(activeBranch)) : null;
+    return {
+      search,
+      statusTab,
+      statusLabel: statusCol && statusTab !== 'all' ? statusCol.badgeLabels?.[statusTab] || statusTab : undefined,
+      activeBranch,
+      branchLabel: branch ? `${branch.code} ${branch.name}` : activeBranch !== 'all' ? activeBranch : undefined,
+      dateFrom,
+      dateTo,
+      selectedEmployee,
+      employeeName: emp?.name,
+      selectedDepartment,
+      selectedPeriod,
+    };
+  }
+
+  async function handleExportExcel() {
+    if (filteredItems.length === 0 || exporting) return;
+    setExporting(true);
+    try {
+      const filterState = getExportFilterContext();
+      const dynamicFilename = buildExportFilename(exportName, filterState);
+      const subtitle = buildFilterSubtitle(filterState);
+      await exportExcel(filteredItems, exportCols, dynamicFilename, { subtitle });
+    } catch {
+      showToast('ส่งออก Excel ไม่สำเร็จ', 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function handleExportCsv() {
+    if (filteredItems.length === 0) return;
+    const filterState = getExportFilterContext();
+    const dynamicFilename = buildExportFilename(exportName, filterState);
+    exportCSV(filteredItems, exportCols, dynamicFilename);
+  }
 
   const statusCounts = {};
   if (statusCol) {
@@ -658,19 +1006,240 @@ export default function ResourceTable({ config }) {
           )}
         </div>
         <div style={{ display: 'flex', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
-          <button className="hr-btn" onClick={() => exportExcel(filteredItems, columns, exportName)}>
-            <AppIcon name="download" size={14} /> ส่งออก Excel
+          <button
+            type="button"
+            className="hr-btn"
+            onClick={handleExportExcel}
+            disabled={filteredItems.length === 0 || exporting}
+          >
+            <AppIcon name="download" size={14} /> {exporting ? 'กำลังส่งออก...' : 'ส่งออก Excel'}
           </button>
-          <button className="hr-btn" onClick={printPDF}>
+          {showCsvExport !== false && (
+            <button
+              type="button"
+              className="hr-btn"
+              onClick={handleExportCsv}
+              disabled={filteredItems.length === 0}
+            >
+              <AppIcon name="download" size={14} /> CSV
+            </button>
+          )}
+          <button type="button" className="hr-btn" onClick={printPDF}>
             <AppIcon name="printer" size={14} /> พิมพ์ PDF
           </button>
           {fields && fields.length > 0 && (
-            <button className="hr-btn hr-btn-primary" onClick={openAdd}>
+            <button type="button" className="hr-btn hr-btn-primary" onClick={openAdd}>
               <AppIcon name="plus" size={14} /> เพิ่มรายการ
             </button>
           )}
         </div>
       </div>
+
+      {(showFilterBar || hasActiveFilter) && (
+        <div
+          className="hr-no-print"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+            padding: '10px 14px',
+            marginBottom: 14,
+            background: '#FFFFFF',
+            border: '1px solid var(--hr-border)',
+            borderRadius: 14,
+            boxShadow: 'var(--hr-shadow)',
+          }}
+        >
+          {periodField && (
+            <select
+              aria-label="กรองตามงวด"
+              value={selectedPeriod}
+              onChange={(e) => setSelectedPeriod(e.target.value)}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 9,
+                border: '1px solid var(--hr-border-solid)',
+                background: '#F9F9FB',
+                fontSize: 12.5,
+                fontFamily: 'inherit',
+                color: 'var(--hr-text)',
+              }}
+            >
+              <option value="all">ทุกงวด</option>
+              {periodOptions.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+          )}
+
+          {dateField && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              <input
+                type="date"
+                aria-label="ตั้งแต่วันที่"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                style={{
+                  padding: '5px 9px',
+                  borderRadius: 9,
+                  border: '1px solid var(--hr-border-solid)',
+                  background: '#F9F9FB',
+                  fontSize: 12.5,
+                  fontFamily: 'inherit',
+                  color: 'var(--hr-text)',
+                }}
+              />
+              <span style={{ fontSize: 12, color: 'var(--hr-text-3)' }}>ถึง</span>
+              <input
+                type="date"
+                aria-label="ถึงวันที่"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                style={{
+                  padding: '5px 9px',
+                  borderRadius: 9,
+                  border: '1px solid var(--hr-border-solid)',
+                  background: '#F9F9FB',
+                  fontSize: 12.5,
+                  fontFamily: 'inherit',
+                  color: 'var(--hr-text)',
+                }}
+              />
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                {datePresets.map((preset) => {
+                  const isActive = dateFrom === preset.from && dateTo === preset.to;
+                  return (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      onClick={() => {
+                        setDateFrom(preset.from);
+                        setDateTo(preset.to);
+                      }}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: 999,
+                        border: `1px solid ${isActive ? 'var(--hr-accent)' : 'var(--hr-border-solid)'}`,
+                        background: isActive ? 'var(--hr-accent)' : '#F8FAFC',
+                        color: isActive ? '#FFFFFF' : 'var(--hr-text-2)',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        fontFamily: 'inherit',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {showEmployeeFilter && (
+            <select
+              aria-label="กรองตามพนักงาน"
+              value={selectedEmployee}
+              onChange={(e) => setSelectedEmployee(e.target.value)}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 9,
+                border: '1px solid var(--hr-border-solid)',
+                background: '#F9F9FB',
+                fontSize: 12.5,
+                fontFamily: 'inherit',
+                color: 'var(--hr-text)',
+                maxWidth: 230,
+              }}
+            >
+              <option value="all">พนักงานทั้งหมด</option>
+              {branchEmployees.map((emp) => {
+                const eid = emp.employeeId || emp.employee_id;
+                return (
+                  <option key={eid} value={eid}>
+                    {eid} — {emp.name}
+                  </option>
+                );
+              })}
+            </select>
+          )}
+
+          {showDepartmentFilter && (
+            <select
+              aria-label="กรองตามแผนก"
+              value={selectedDepartment}
+              onChange={(e) => setSelectedDepartment(e.target.value)}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 9,
+                border: '1px solid var(--hr-border-solid)',
+                background: '#F9F9FB',
+                fontSize: 12.5,
+                fontFamily: 'inherit',
+                color: 'var(--hr-text)',
+                maxWidth: 180,
+              }}
+            >
+              <option value="all">ทุกแผนก</option>
+              {departmentOptions.map((dept) => (
+                <option key={dept} value={dept}>{dept}</option>
+              ))}
+            </select>
+          )}
+
+          {hasActiveFilter && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
+              <span className="hr-badge hr-badge-blue">
+                แสดง {filteredItems.length.toLocaleString('th-TH')} / {items.length.toLocaleString('th-TH')} รายการ
+              </span>
+              <button
+                type="button"
+                className="hr-btn"
+                onClick={clearFilters}
+                style={{ padding: '5px 10px', fontSize: 12 }}
+              >
+                <AppIcon name="x" size={13} /> ล้างตัวกรอง
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {summaryCards.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: 10,
+            marginBottom: 14,
+          }}
+        >
+          {summaryCards.map((card, idx) => {
+            const style = SUMMARY_TONE_STYLES[card.tone] || SUMMARY_TONE_STYLES.gray;
+            return (
+              <div
+                key={`${card.label}-${idx}`}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  padding: '9px 14px',
+                  borderRadius: 12,
+                  background: style.bg,
+                  border: `1px solid ${style.border}`,
+                  minWidth: 130,
+                }}
+              >
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--hr-text-2)' }}>{card.label}</span>
+                <span style={{ fontSize: 17, fontWeight: 800, color: style.text, fontVariantNumeric: 'tabular-nums' }}>
+                  {card.value}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <div className="hr-table-wrap hr-responsive-cards">
         <table className="hr-table">
@@ -753,14 +1322,16 @@ export default function ResourceTable({ config }) {
             <div style={{ fontWeight: 600, color: '#0F172A', fontSize: 15, marginBottom: 4 }}>
               {activeBranch !== 'all' && items.length > 0
                 ? 'ไม่พบข้อมูลในสาขาที่เลือก'
-                : search
-                  ? `ไม่พบข้อมูลที่ตรงกับ "${search}"`
+                : hasActiveFilter
+                  ? 'ไม่พบข้อมูลที่ตรงกับตัวกรอง'
                   : 'ยังไม่มีรายการข้อมูล'}
             </div>
             <div style={{ fontSize: 13, color: '#64748B' }}>
               {activeBranch !== 'all' && items.length > 0
                 ? `มีทั้งหมด ${items.length} รายการในสาขาอื่น — ลองสลับตัวกรองเป็น "ทุกสาขา" ที่แถบด้านบน`
-                : 'คลิกปุ่ม "+ เพิ่มรายการ" ด้านบนเพื่อสร้างข้อมูลใหม่'}
+                : hasActiveFilter
+                  ? 'ลองปรับเงื่อนไขตัวกรองหรือกด "ล้างตัวกรอง"'
+                  : (emptyHint || 'คลิกปุ่ม "+ เพิ่มรายการ" ด้านบนเพื่อสร้างข้อมูลใหม่')}
             </div>
           </div>
         )}

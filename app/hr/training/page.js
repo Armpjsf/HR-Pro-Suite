@@ -9,6 +9,7 @@ export default function TrainingPage() {
         resource: 'training',
         exportName: 'trainings',
         searchPlaceholder: 'ค้นหาหลักสูตร...',
+        dateField: 'train_date',
         columns: [
           { key: 'title', label: 'หลักสูตร' },
           { key: 'trainer', label: 'วิทยากร' },

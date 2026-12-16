@@ -9,6 +9,8 @@ export default function TripsPage() {
         resource: 'trips',
         exportName: 'company_trips',
         searchPlaceholder: 'ค้นหาทริป/จุดหมาย...',
+        dateField: 'start_date',
+        endDateField: 'end_date',
         columns: [
           { key: 'title', label: 'ชื่อทริป' },
           { key: 'destination', label: 'จุดหมาย' },

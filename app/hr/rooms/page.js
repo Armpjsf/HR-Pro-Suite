@@ -93,6 +93,7 @@ function RoomsContent() {
             resource: 'bookings',
             exportName: 'room_bookings',
             searchPlaceholder: 'ค้นหาหัวข้อ / ผู้จอง / วันที่...',
+            dateField: 'book_date',
             columns: [
               {
                 key: 'room_id',

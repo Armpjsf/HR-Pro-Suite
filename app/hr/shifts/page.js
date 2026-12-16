@@ -1,8 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import ResourceTable from '@/components/hr/ResourceTable';
-import { authHeaders } from '@/components/hr/exportUtils';
+import {
+  exportExcel,
+  exportCSV,
+  buildExportFilename,
+  buildFilterSubtitle,
+  authHeaders,
+} from '@/components/hr/exportUtils';
+import { AppIcon } from '@/components/ui/Icons';
 
 const THAI_MONTHS = [
   'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
@@ -16,6 +23,7 @@ const SHIFT_OPTIONS = Object.entries(SHIFT_LABELS).map(([value, label]) => ({ va
 const TABLE_CONFIG = {
   resource: 'shifts',
   exportName: 'shifts',
+  dateField: 'shift_date',
   searchPlaceholder: 'ค้นหารหัสพนักงาน...',
   columns: [
     { key: 'employee_id', label: 'พนักงาน' },
@@ -44,12 +52,17 @@ export default function ShiftsPage() {
   const today = new Date();
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth()); // 0-11
-  const [activeBranch, setActiveBranch] = useState('all');
+  const [activeBranch, setActiveBranch] = useState(
+    typeof window !== 'undefined' ? localStorage.getItem('hr-active-branch') || 'all' : 'all'
+  );
+  const [selectedEmployee, setSelectedEmployee] = useState('all');
   const [shifts, setShifts] = useState([]);
   const [employees, setEmployees] = useState([]);
+  const [branches, setBranches] = useState([]);
   const [patterns, setPatterns] = useState([]);
   const [modalDate, setModalDate] = useState(null);
   const [form, setForm] = useState({ employee_id: '', pattern_id: '', shift_type: 'morning', start_time: '', end_time: '' });
+  const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState(null);
 
   const showToast = (message, type = 'success') => {
@@ -68,12 +81,19 @@ export default function ShiftsPage() {
     Promise.resolve().then(() => {
       if (!cancelled) load();
     });
-    const handleBranchChange = (e) => setActiveBranch(e.detail || 'all');
+    const handleBranchChange = (e) => {
+      setActiveBranch(e.detail || 'all');
+      setSelectedEmployee('all');
+    };
     window.addEventListener('hr-branch-change', handleBranchChange);
 
     fetch('/api/hr/employees', { headers: authHeaders() })
       .then((r) => r.json())
       .then((d) => { if (!cancelled) setEmployees(d.employees || []); })
+      .catch(() => {});
+    fetch('/api/hr/branches', { headers: authHeaders() })
+      .then((r) => r.json())
+      .then((d) => { if (!cancelled) setBranches(d.items || []); })
       .catch(() => {});
     fetch('/api/hr/shift-patterns', { headers: authHeaders() })
       .then((r) => r.json())
@@ -95,13 +115,30 @@ export default function ShiftsPage() {
     setYear(y);
   }
 
+  const empMap = useMemo(() => new Map(employees.map((e) => [e.employeeId, e])), [employees]);
+
+  const branchEmployees = useMemo(() => {
+    if (activeBranch === 'all') return employees;
+    return employees.filter((e) => String(e.branchId || '') === String(activeBranch));
+  }, [employees, activeBranch]);
+
+  const branchEmpSet = useMemo(() => new Set(branchEmployees.map((e) => e.employeeId)), [branchEmployees]);
+
+  const filteredShifts = useMemo(() => {
+    return shifts.filter((s) => {
+      if (activeBranch !== 'all' && employees.length > 0 && !branchEmpSet.has(s.employee_id)) return false;
+      if (selectedEmployee !== 'all' && s.employee_id !== selectedEmployee) return false;
+      return true;
+    });
+  }, [shifts, activeBranch, employees.length, branchEmpSet, selectedEmployee]);
+
   const empName = (id) => {
-    const emp = employees.find((e) => e.employeeId === id);
+    const emp = empMap.get(id);
     return emp ? emp.name.split(' ')[0] : id;
   };
 
-  const selectedEmployee = employees.find((e) => e.employeeId === form.employee_id);
-  const availablePatterns = patterns.filter((p) => !p.branch_id || (selectedEmployee?.branchId && Number(p.branch_id) === Number(selectedEmployee.branchId)));
+  const selectedEmployeeObj = empMap.get(form.employee_id);
+  const availablePatterns = patterns.filter((p) => !p.branch_id || (selectedEmployeeObj?.branchId && Number(p.branch_id) === Number(selectedEmployeeObj.branchId)));
 
   function applyPattern(patternId) {
     const pattern = patterns.find((p) => String(p.id) === String(patternId));
@@ -139,7 +176,91 @@ export default function ShiftsPage() {
 
   const dateStr = (d) => `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   const todayStr = new Date().toISOString().slice(0, 10);
-  const monthShifts = shifts.filter((s) => s.shift_date?.startsWith(`${year}-${String(month + 1).padStart(2, '0')}`));
+  const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const monthShifts = filteredShifts
+    .filter((s) => s.shift_date?.startsWith(monthPrefix))
+    .sort((a, b) => String(a.shift_date || '').localeCompare(String(b.shift_date || '')));
+
+  const calendarExportCols = useMemo(() => [
+    { key: 'shift_date', label: 'วันที่' },
+    {
+      key: 'employee_id',
+      label: 'พนักงาน',
+      format: (v) => {
+        const emp = empMap.get(v);
+        return emp ? `${v} · ${emp.name}` : v || '-';
+      },
+      exportValue: (row) => {
+        const emp = empMap.get(row.employee_id);
+        return emp ? `${row.employee_id} · ${emp.name}` : row.employee_id || '';
+      },
+    },
+    {
+      key: 'department',
+      label: 'แผนก',
+      format: (_, row) => empMap.get(row.employee_id)?.department || '-',
+      exportValue: (row) => empMap.get(row.employee_id)?.department || '-',
+    },
+    {
+      key: 'shift_type',
+      label: 'กะ',
+      badgeLabels: SHIFT_LABELS,
+      exportValue: (row) => SHIFT_LABELS[row.shift_type] || row.shift_type || '-',
+    },
+    {
+      key: 'time_range',
+      label: 'เวลาเข้า-ออก',
+      format: (_, row) => {
+        const st = row.start_time ? row.start_time.slice(0, 5) : '';
+        const en = row.end_time ? row.end_time.slice(0, 5) : '';
+        return st || en ? `${st || '-'} - ${en || '-'}` : '-';
+      },
+      exportValue: (row) => {
+        const st = row.start_time ? row.start_time.slice(0, 5) : '';
+        const en = row.end_time ? row.end_time.slice(0, 5) : '';
+        return st || en ? `${st || '-'} - ${en || '-'}` : '-';
+      },
+    },
+    { key: 'note', label: 'หมายเหตุ' },
+  ], [empMap]);
+
+  function getExportMeta() {
+    const emp = selectedEmployee !== 'all' ? empMap.get(selectedEmployee) : null;
+    const branch = activeBranch !== 'all' ? branches.find((b) => String(b.id) === String(activeBranch)) : null;
+    const filterState = {
+      period: monthPrefix,
+      selectedEmployee,
+      employeeName: emp?.name,
+      activeBranch,
+      branchLabel: branch ? `${branch.code} ${branch.name}` : undefined,
+    };
+    return {
+      filename: buildExportFilename('shifts_calendar', filterState),
+      subtitle: buildFilterSubtitle({
+        ...filterState,
+        period: `${THAI_MONTHS[month]} ${year + 543}`,
+      }),
+    };
+  }
+
+  async function handleExportExcel() {
+    if (monthShifts.length === 0 || exporting) return;
+    setExporting(true);
+    try {
+      const { filename, subtitle } = getExportMeta();
+      await exportExcel(monthShifts, calendarExportCols, filename, { subtitle });
+    } catch {
+      showToast('ส่งออก Excel ไม่สำเร็จ', 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function handleExportCsv() {
+    if (monthShifts.length === 0) return;
+    const { filename } = getExportMeta();
+    exportCSV(monthShifts, calendarExportCols, filename);
+  }
 
   return (
     <div>
@@ -152,12 +273,65 @@ export default function ShiftsPage() {
         <ResourceTable config={TABLE_CONFIG} />
       ) : (
         <div className="hr-card">
-          <div className="hr-cal-head">
+          <div className="hr-cal-head" style={{ flexWrap: 'wrap', gap: 8 }}>
             <button className="hr-btn hr-btn-icon" onClick={() => nav(-1)}>‹</button>
             <div className="hr-cal-month">{THAI_MONTHS[month]} {year + 543}</div>
             <button className="hr-btn hr-btn-icon" onClick={() => nav(1)}>›</button>
             <button className="hr-btn" onClick={() => { setYear(today.getFullYear()); setMonth(today.getMonth()); }}>วันนี้</button>
-            <span style={{ marginLeft: 'auto' }} className="hr-badge hr-badge-purple">{monthShifts.length} กะเดือนนี้</span>
+
+            <select
+              aria-label="กรองตามพนักงาน"
+              value={selectedEmployee}
+              onChange={(e) => setSelectedEmployee(e.target.value)}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 9,
+                border: '1px solid var(--hr-border-solid)',
+                background: '#F9F9FB',
+                fontSize: 12.5,
+                fontFamily: 'inherit',
+                color: 'var(--hr-text)',
+                maxWidth: 230,
+              }}
+            >
+              <option value="all">พนักงานทั้งหมด</option>
+              {branchEmployees.map((emp) => (
+                <option key={emp.employeeId} value={emp.employeeId}>
+                  {emp.employeeId} — {emp.name}
+                </option>
+              ))}
+            </select>
+
+            {selectedEmployee !== 'all' && (
+              <button
+                type="button"
+                className="hr-btn"
+                onClick={() => setSelectedEmployee('all')}
+                style={{ padding: '5px 10px', fontSize: 12 }}
+              >
+                <AppIcon name="x" size={13} /> ล้างตัวกรอง
+              </button>
+            )}
+
+            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className="hr-badge hr-badge-purple">{monthShifts.length} กะเดือนนี้</span>
+              <button
+                type="button"
+                className="hr-btn"
+                onClick={handleExportExcel}
+                disabled={monthShifts.length === 0 || exporting}
+              >
+                <AppIcon name="download" size={14} /> {exporting ? 'กำลังส่งออก...' : 'ส่งออก Excel'}
+              </button>
+              <button
+                type="button"
+                className="hr-btn"
+                onClick={handleExportCsv}
+                disabled={monthShifts.length === 0}
+              >
+                <AppIcon name="download" size={14} /> CSV
+              </button>
+            </div>
           </div>
 
           <div className="hr-cal-grid">
@@ -167,7 +341,7 @@ export default function ShiftsPage() {
             {cells.map((d, i) => {
               if (d === null) return <div key={`e${i}`} className="hr-cal-day empty" />;
               const ds = dateStr(d);
-              const dayShifts = shifts.filter((s) => s.shift_date === ds);
+              const dayShifts = filteredShifts.filter((s) => s.shift_date === ds);
               const dow = (firstDow + d - 1) % 7;
               return (
                 <div
@@ -201,7 +375,7 @@ export default function ShiftsPage() {
                 <label>พนักงาน *</label>
                 <select value={form.employee_id} onChange={(e) => setEmployee(e.target.value)} required>
                   <option value="">— เลือกพนักงาน —</option>
-                  {employees.map((emp) => (
+                  {branchEmployees.map((emp) => (
                     <option key={emp.employeeId} value={emp.employeeId}>{emp.employeeId} · {emp.name}</option>
                   ))}
                 </select>

@@ -35,6 +35,20 @@ export default function ExpensesPage() {
         resource: 'expenses',
         exportName: 'expense_claims',
         searchPlaceholder: 'ค้นหารหัส/ชื่อพนักงาน/หมวด...',
+        dateField: 'claim_date',
+        summaryBuilder: (rows) => {
+          const totalAmount = rows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+          const approvedAmount = rows
+            .filter((r) => r.status === 'approved' || r.status === 'paid')
+            .reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+          const pending = rows.filter((r) => r.status === 'pending').length;
+          return [
+            { label: 'จำนวนรายการ', value: `${rows.length.toLocaleString('th-TH')} รายการ` },
+            { label: 'ยอดเบิกรวม', value: `฿${totalAmount.toLocaleString('th-TH')}`, tone: 'blue' },
+            { label: 'อนุมัติ/จ่ายแล้ว', value: `฿${approvedAmount.toLocaleString('th-TH')}`, tone: 'green' },
+            { label: 'รออนุมัติ', value: `${pending.toLocaleString('th-TH')} รายการ`, tone: 'amber' },
+          ];
+        },
         columns: [
           { key: 'employee_id', label: 'พนักงาน' },
           { key: 'claim_date', label: 'วันที่เบิก' },

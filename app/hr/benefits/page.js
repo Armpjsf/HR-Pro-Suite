@@ -9,6 +9,17 @@ export default function BenefitsPage() {
         resource: 'benefits',
         exportName: 'benefits_loans',
         searchPlaceholder: 'ค้นหารหัสพนักงาน/ชื่อรายการ...',
+        dateField: 'start_date',
+        endDateField: 'end_date',
+        summaryBuilder: (rows) => {
+          const totalAmount = rows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+          const active = rows.filter((r) => r.status === 'active').length;
+          return [
+            { label: 'จำนวนรายการ', value: `${rows.length.toLocaleString('th-TH')} รายการ` },
+            { label: 'ยอดรวม', value: `฿${totalAmount.toLocaleString('th-TH')}`, tone: 'blue' },
+            { label: 'ใช้งานอยู่', value: `${active.toLocaleString('th-TH')} รายการ`, tone: 'green' },
+          ];
+        },
         columns: [
           { key: 'employee_id', label: 'พนักงาน' },
           {

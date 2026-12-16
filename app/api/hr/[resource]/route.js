@@ -7,7 +7,7 @@ import { preparePayrollDraft } from '@/lib/payroll';
 import { enrichHalfDayLeaves } from '@/lib/work-calendar';
 
 /**
- * GET /api/hr/[resource] — list (รองรับ ?q= ค้นหา และ ?eq_<col>= filter)
+ * GET /api/hr/[resource] — list (รองรับ ?q=, ?eq_<col>=, ?dateCol=&endDateCol=&from=&to=&limit=)
  */
 export async function GET(request, { params }) {
   const { resource } = await params;
@@ -32,7 +32,32 @@ export async function GET(request, { params }) {
     }
   }
 
-  query = query.order(def.orderBy.col, { ascending: def.orderBy.asc }).limit(1000);
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const dateCol = url.searchParams.get('dateCol');
+  const endDateCol = url.searchParams.get('endDateCol');
+  const rawFrom = url.searchParams.get('from');
+  const rawTo = url.searchParams.get('to');
+  const from = rawFrom && DATE_RE.test(rawFrom) ? rawFrom : null;
+  const to = rawTo && DATE_RE.test(rawTo) ? rawTo : null;
+
+  if (dateCol && def.columns.includes(dateCol)) {
+    const isTs = (col) => col.endsWith('_at') || col.endsWith('_time');
+    const fromVal = (col) => (from && isTs(col) ? `${from}T00:00:00+07:00` : from);
+    const toVal = (col) => (to && isTs(col) ? `${to}T23:59:59+07:00` : to);
+    if (endDateCol && def.columns.includes(endDateCol)) {
+      if (to) query = query.lte(dateCol, toVal(dateCol));
+      if (from) query = query.gte(endDateCol, fromVal(endDateCol));
+    } else {
+      if (from) query = query.gte(dateCol, fromVal(dateCol));
+      if (to) query = query.lte(dateCol, toVal(dateCol));
+    }
+  }
+
+  const hasFilter = Boolean(from || to || q || [...url.searchParams.keys()].some((k) => k.startsWith('eq_')));
+  const reqLimit = Number(url.searchParams.get('limit')) || (hasFilter ? 5000 : 1000);
+  const safeLimit = Math.min(Math.max(reqLimit, 1), 10000);
+
+  query = query.order(def.orderBy.col, { ascending: def.orderBy.asc }).limit(safeLimit);
 
   const { data, error: dbError } = await query;
   if (dbError) return NextResponse.json({ error: dbError.message }, { status: 500 });

@@ -1,8 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { exportExcel, printPDF, authHeaders } from '@/components/hr/exportUtils';
+import {
+  exportExcel,
+  exportCSV,
+  buildExportFilename,
+  buildFilterSubtitle,
+  printPDF,
+  authHeaders,
+} from '@/components/hr/exportUtils';
+import { AppIcon } from '@/components/ui/Icons';
 import { confirmDialog, alertDialog } from '@/components/ui/ConfirmDialog';
 
 const AVATAR_COLORS = ['#6d5ef5', '#0ea5e9', '#10b981', '#f97316', '#ec4899', '#8b5cf6', '#14b8a6'];
@@ -12,15 +20,6 @@ function avatarColor(employeeId) {
   for (const ch of String(employeeId)) hash = (hash * 31 + ch.charCodeAt(0)) % 9973;
   return AVATAR_COLORS[hash % AVATAR_COLORS.length];
 }
-
-const EXPORT_COLUMNS = [
-  { key: 'employeeId', label: 'รหัสพนักงาน' },
-  { key: 'name', label: 'ชื่อ' },
-  { key: 'department', label: 'แผนก' },
-  { key: 'position', label: 'ตำแหน่ง' },
-  { key: 'startDate', label: 'วันเริ่มงาน' },
-  { key: 'email', label: 'อีเมล' },
-];
 
 const EMPTY_FORM = {
   name: '', nameEn: '', email: '', department: '', branchId: '', managerId: '', position: '', startDate: '',
@@ -64,6 +63,10 @@ export default function EmployeesPage() {
   const [leaveTypes, setLeaveTypes] = useState([]);
   const [leaveYear, setLeaveYear] = useState(new Date().getFullYear());
   const [showResigned, setShowResigned] = useState(false);
+  const [departmentFilter, setDepartmentFilter] = useState('all');
+  const [employmentTypeFilter, setEmploymentTypeFilter] = useState('all');
+  const [payCycleFilter, setPayCycleFilter] = useState('all');
+  const [exporting, setExporting] = useState(false);
   const [history, setHistory] = useState([]);
   const [granting, setGranting] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -120,17 +123,128 @@ export default function EmployeesPage() {
     };
   }, [load]);
 
-  const branchName = (id) => {
-    const b = branches.find((x) => x.id === id);
+  const branchName = useCallback((id) => {
+    const b = branches.find((x) => String(x.id) === String(id));
     return b ? `${b.code} · ${b.name}` : '-';
-  };
+  }, [branches]);
 
-  const filtered = employees.filter((e) => {
-    if (activeBranch !== 'all' && String(e.branchId || '') !== String(activeBranch)) return false;
-    if (!showResigned && e.status && e.status !== 'active') return false;
-    const q = search.toLowerCase();
-    return !q || [e.name, e.employeeId, e.department, e.position].some((v) => String(v || '').toLowerCase().includes(q));
-  });
+  const departmentOptions = useMemo(() => {
+    const names = [
+      ...departmentsList.map((d) => d.name),
+      ...employees.map((e) => e.department),
+    ].filter(Boolean);
+    return [...new Set(names)].sort((a, b) => a.localeCompare(b, 'th'));
+  }, [departmentsList, employees]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return employees.filter((e) => {
+      if (activeBranch !== 'all' && String(e.branchId || '') !== String(activeBranch)) return false;
+      if (!showResigned && e.status && e.status !== 'active') return false;
+      if (departmentFilter !== 'all' && (e.department || '') !== departmentFilter) return false;
+      if (employmentTypeFilter !== 'all' && (e.employmentType || 'monthly') !== employmentTypeFilter) return false;
+      const empPayCycle = e.payCycle || (e.employmentType === 'daily' ? 'end_month' : 'monthly');
+      if (payCycleFilter !== 'all' && empPayCycle !== payCycleFilter) return false;
+      if (!q) return true;
+      return [e.name, e.nameEn, e.employeeId, e.department, e.position, e.phone]
+        .some((v) => String(v || '').toLowerCase().includes(q));
+    });
+  }, [employees, activeBranch, showResigned, departmentFilter, employmentTypeFilter, payCycleFilter, search]);
+
+  const hasActiveFilter = Boolean(
+    search ||
+      showResigned ||
+      departmentFilter !== 'all' ||
+      employmentTypeFilter !== 'all' ||
+      payCycleFilter !== 'all'
+  );
+
+  function clearFilters() {
+    setSearch('');
+    setShowResigned(false);
+    setDepartmentFilter('all');
+    setEmploymentTypeFilter('all');
+    setPayCycleFilter('all');
+  }
+
+  const exportCols = useMemo(() => [
+    { key: 'employeeId', label: 'รหัสพนักงาน' },
+    { key: 'name', label: 'ชื่อ-นามสกุล' },
+    {
+      key: 'branchId',
+      label: 'สาขา',
+      format: (v) => (v ? branchName(v) : '-'),
+      exportValue: (row) => (row.branchId ? branchName(row.branchId) : '-'),
+    },
+    { key: 'department', label: 'แผนก' },
+    { key: 'position', label: 'ตำแหน่ง' },
+    {
+      key: 'employmentType',
+      label: 'ประเภทจ้างงาน',
+      badgeLabels: EMPLOYMENT_TYPE_LABELS,
+      exportValue: (row) => EMPLOYMENT_TYPE_LABELS[row.employmentType || 'monthly'] || row.employmentType || '-',
+    },
+    {
+      key: 'payCycle',
+      label: 'รอบจ่าย',
+      badgeLabels: PAY_CYCLE_LABELS,
+      exportValue: (row) => {
+        const pc = row.payCycle || (row.employmentType === 'daily' ? 'end_month' : 'monthly');
+        return PAY_CYCLE_LABELS[pc] || pc || '-';
+      },
+    },
+    {
+      key: 'status',
+      label: 'สถานะ',
+      badgeLabels: STATUS_LABELS,
+      exportValue: (row) => STATUS_LABELS[row.status || 'active'] || row.status || '-',
+    },
+    { key: 'phone', label: 'เบอร์โทร' },
+    { key: 'startDate', label: 'วันเริ่มงาน' },
+  ], [branchName]);
+
+  function getExportMeta() {
+    const branch = activeBranch !== 'all' ? branches.find((b) => String(b.id) === String(activeBranch)) : null;
+    const filterState = {
+      activeBranch,
+      branchLabel: branch ? `${branch.code} ${branch.name}` : undefined,
+      department: departmentFilter,
+      search,
+    };
+    const filename = buildExportFilename('employees', filterState);
+    const extraParts = [];
+    const baseSub = buildFilterSubtitle(filterState);
+    if (baseSub) extraParts.push(baseSub);
+    if (employmentTypeFilter !== 'all') {
+      extraParts.push(`ประเภทจ้างงาน: ${EMPLOYMENT_TYPE_LABELS[employmentTypeFilter] || employmentTypeFilter}`);
+    }
+    if (payCycleFilter !== 'all') {
+      extraParts.push(`รอบจ่าย: ${PAY_CYCLE_LABELS[payCycleFilter] || payCycleFilter}`);
+    }
+    if (showResigned) {
+      extraParts.push('รวมพนักงานพ้นสภาพ/พักงาน');
+    }
+    return { filename, subtitle: extraParts.join(' | ') };
+  }
+
+  async function handleExportExcel() {
+    if (filtered.length === 0 || exporting) return;
+    setExporting(true);
+    try {
+      const { filename, subtitle } = getExportMeta();
+      await exportExcel(filtered, exportCols, filename, { subtitle });
+    } catch {
+      showToast('ส่งออก Excel ไม่สำเร็จ', 'error');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function handleExportCsv() {
+    if (filtered.length === 0) return;
+    const { filename } = getExportMeta();
+    exportCSV(filtered, exportCols, filename);
+  }
 
   const activeCount = filtered.filter((e) => !e.status || e.status === 'active').length;
   const departments = [...new Set(filtered.map((e) => e.department).filter(Boolean))];
@@ -354,8 +468,15 @@ export default function EmployeesPage() {
           แสดงคนพ้นสภาพ
         </label>
         <button className="hr-btn" onClick={grantLeave} disabled={granting}>{granting ? '⏳...' : `🎁 แจกสิทธิ์ลาปี ${leaveYear}`}</button>
-        <button className="hr-btn" onClick={() => exportExcel(filtered, EXPORT_COLUMNS, 'employees')}><span>📊</span> Excel</button>
-        <button className="hr-btn" onClick={printPDF}><span>🖨️</span> PDF</button>
+        <button className="hr-btn" onClick={handleExportExcel} disabled={filtered.length === 0 || exporting}>
+          <AppIcon name="download" size={14} /> {exporting ? 'กำลังส่งออก...' : 'ส่งออก Excel'}
+        </button>
+        <button className="hr-btn" onClick={handleExportCsv} disabled={filtered.length === 0}>
+          <AppIcon name="download" size={14} /> CSV
+        </button>
+        <button className="hr-btn" onClick={printPDF}>
+          <AppIcon name="printer" size={14} /> PDF
+        </button>
         <button className="hr-btn hr-btn-primary" onClick={() => {
           setAddForm({
             name: '', nameEn: '', employeeId: '', username: '', password: '',
@@ -366,6 +487,99 @@ export default function EmployeesPage() {
           });
           setIsAdding(true);
         }}><span>＋</span> เพิ่มพนักงาน</button>
+      </div>
+
+      <div
+        className="hr-no-print"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: 8,
+          padding: '10px 14px',
+          marginBottom: 14,
+          background: '#FFFFFF',
+          border: '1px solid var(--hr-border)',
+          borderRadius: 14,
+          boxShadow: 'var(--hr-shadow)',
+        }}
+      >
+        <select
+          aria-label="กรองตามแผนก"
+          value={departmentFilter}
+          onChange={(e) => setDepartmentFilter(e.target.value)}
+          style={{
+            padding: '6px 10px',
+            borderRadius: 9,
+            border: '1px solid var(--hr-border-solid)',
+            background: '#F9F9FB',
+            fontSize: 12.5,
+            fontFamily: 'inherit',
+            color: 'var(--hr-text)',
+          }}
+        >
+          <option value="all">ทุกแผนก</option>
+          {departmentOptions.map((dept) => (
+            <option key={dept} value={dept}>{dept}</option>
+          ))}
+        </select>
+
+        <select
+          aria-label="กรองตามประเภทจ้างงาน"
+          value={employmentTypeFilter}
+          onChange={(e) => setEmploymentTypeFilter(e.target.value)}
+          style={{
+            padding: '6px 10px',
+            borderRadius: 9,
+            border: '1px solid var(--hr-border-solid)',
+            background: '#F9F9FB',
+            fontSize: 12.5,
+            fontFamily: 'inherit',
+            color: 'var(--hr-text)',
+          }}
+        >
+          <option value="all">ทุกประเภทจ้างงาน</option>
+          {Object.entries(EMPLOYMENT_TYPE_LABELS).map(([v, l]) => (
+            <option key={v} value={v}>{l}</option>
+          ))}
+        </select>
+
+        <select
+          aria-label="กรองตามรอบจ่าย"
+          value={payCycleFilter}
+          onChange={(e) => setPayCycleFilter(e.target.value)}
+          style={{
+            padding: '6px 10px',
+            borderRadius: 9,
+            border: '1px solid var(--hr-border-solid)',
+            background: '#F9F9FB',
+            fontSize: 12.5,
+            fontFamily: 'inherit',
+            color: 'var(--hr-text)',
+            maxWidth: 240,
+          }}
+        >
+          <option value="all">ทุกรอบจ่าย</option>
+          {Object.entries(PAY_CYCLE_LABELS).map(([v, l]) => (
+            <option key={v} value={v}>{l}</option>
+          ))}
+        </select>
+
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginLeft: 'auto' }}>
+          <span className="hr-badge hr-badge-blue">
+            แสดง {filtered.length.toLocaleString('th-TH')} / {employees.length.toLocaleString('th-TH')} คน
+          </span>
+          {hasActiveFilter && (
+            <button
+              type="button"
+              className="hr-btn"
+              onClick={clearFilters}
+              style={{ padding: '5px 10px', fontSize: 12 }}
+            >
+              <AppIcon name="x" size={13} /> ล้างตัวกรอง
+            </button>
+          )}
+        </div>
       </div>
 
       {view === 'cards' ? (

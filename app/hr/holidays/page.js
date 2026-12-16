@@ -12,6 +12,7 @@ export default function HolidaysPage() {
   const [scanning, setScanning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [extractedHolidays, setExtractedHolidays] = useState(null);
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [toast, setToast] = useState(null);
   const fileInputRef = useRef(null);
 
@@ -84,7 +85,7 @@ export default function HolidaysPage() {
       setShowScanModal(false);
       setExtractedHolidays(null);
       setFile(null);
-      setTimeout(() => window.location.reload(), 1200);
+      setRefreshTrigger((prev) => prev + 1);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -111,6 +112,8 @@ export default function HolidaysPage() {
           resource: 'holidays',
           exportName: 'holidays',
           searchPlaceholder: 'ค้นหาชื่อวันหยุด...',
+          dateField: 'holiday_date',
+          refreshTrigger,
           headerExtra: (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
               <button

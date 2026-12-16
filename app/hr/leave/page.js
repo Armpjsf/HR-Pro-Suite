@@ -44,6 +44,22 @@ export default function LeavePage() {
         canDelete: false,
         exportName: 'leave_requests',
         searchPlaceholder: 'ค้นหารหัสพนักงาน/สถานะ...',
+        dateField: 'start_date',
+        endDateField: 'end_date',
+        summaryBuilder: (rows) => {
+          const totalDays = rows.reduce((sum, r) => sum + (Number(r.days) || 0), 0);
+          const pending = rows.filter((r) => r.status === 'pending').length;
+          const approved = rows.filter((r) => r.status === 'approved').length;
+          const daysText = Number.isInteger(totalDays)
+            ? totalDays.toLocaleString('th-TH')
+            : totalDays.toLocaleString('th-TH', { maximumFractionDigits: 2 });
+          return [
+            { label: 'จำนวนคำขอ', value: `${rows.length.toLocaleString('th-TH')} รายการ` },
+            { label: 'รวมวันลา', value: `${daysText} วัน`, tone: 'blue' },
+            { label: 'รออนุมัติ', value: `${pending.toLocaleString('th-TH')} รายการ`, tone: 'amber' },
+            { label: 'อนุมัติแล้ว', value: `${approved.toLocaleString('th-TH')} รายการ`, tone: 'green' },
+          ];
+        },
         columns: [
           { key: 'employee_id', label: 'พนักงาน' },
           {

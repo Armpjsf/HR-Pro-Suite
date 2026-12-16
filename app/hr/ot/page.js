@@ -22,6 +22,21 @@ export default function OtPage() {
         resource: 'ot',
         exportName: 'ot_records',
         searchPlaceholder: 'ค้นหารหัส/ชื่อพนักงาน/วันที่...',
+        dateField: 'ot_date',
+        summaryBuilder: (rows) => {
+          const totalHours = rows.reduce((sum, r) => sum + (Number(r.hours) || 0), 0);
+          const totalAmount = rows.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+          const pending = rows.filter((r) => r.status === 'pending').length;
+          return [
+            { label: 'จำนวนรายการ', value: `${rows.length.toLocaleString('th-TH')} รายการ` },
+            {
+              label: 'ชั่วโมง OT รวม',
+              value: `${totalHours.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ชม.`,
+            },
+            { label: 'ยอดเงิน OT รวม', value: `฿${totalAmount.toLocaleString('th-TH')}`, tone: 'blue' },
+            { label: 'รออนุมัติ', value: `${pending.toLocaleString('th-TH')} รายการ`, tone: 'amber' },
+          ];
+        },
         columns: [
           { key: 'employee_id', label: 'พนักงาน' },
           { key: 'ot_date', label: 'วันที่' },

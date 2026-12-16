@@ -2,7 +2,14 @@ import { NextResponse } from 'next/server';
 import { requireMenu } from '@/lib/hr-access';
 import { supabase } from '@/lib/supabase';
 import { computeSlip, parsePayrollPeriod } from '@/lib/payroll';
-import { selectPayrollRecords, explainPayrollExclusions, computeWorkDaysByEmployee, isUnpaidLeaveType } from '@/lib/payroll-generation';
+import {
+  selectPayrollRecords,
+  explainPayrollExclusions,
+  computeWorkDaysByEmployee,
+  isUnpaidLeaveType,
+  scopePayrollTargets,
+  summarizePayrollPreview,
+} from '@/lib/payroll-generation';
 import { unpaidDaysByEmployee } from '@/lib/leave-policy';
 import { addAuditEntry } from '@/lib/db';
 import { getDeploymentTenantId } from '@/lib/tenantContext';
@@ -10,14 +17,8 @@ import { requireModule, EntitlementError } from '@/lib/entitlements';
 import { isPeriodLocked, PayrollImportError } from '@/lib/payroll-tms-import';
 
 /**
- * POST /api/hr/payroll/generate — สร้างสลิปอัตโนมัติทั้งงวด
- * Body: { period: '2026-06', overwrite?: boolean }
- * - รองรับพนักงานรายเดือน (monthly) และรายวัน (daily: คูณวันมาทำงานจริงจาก time_records)
- * - คำนวณ ปกส. + ภาษี จากเงินเดือน + ค่าลดหย่อน (ลย.01)
- * - รวม OT ที่อนุมัติแล้วในงวด
- * - รวมยอดเบิกค่าใช้จ่าย/เบี้ยเลี้ยง (expense_claims) ที่อนุมัติแล้วในงวดเข้าช่องเงินได้พิเศษ/โบนัส
- * - หักวันลาไม่รับค่าจ้าง (leave_types ที่ paid = false) และหักงวดผ่อนเงินกู้ (benefits_loans type=loan)
- * - ปกป้องสลิปที่สถานะ 'paid' ไม่ให้ถูกเขียนทับ
+ * POST /api/hr/payroll/generate — สร้างสลิปอัตโนมัติ (ทั้งงวด / รายสาขา / รายบุคคล / Preview)
+ * Body: { period, overwrite?, includeAllCycles?, employeeId?, employeeIds?, branchId?, preview? }
  */
 export async function POST(request) {
   const { user, error, status } = await requireMenu(request, 'payroll');
@@ -33,7 +34,17 @@ export async function POST(request) {
     throw err;
   }
 
-  const { period, overwrite, includeAllCycles } = await request.json();
+  const body = await request.json();
+  const {
+    period,
+    overwrite = false,
+    includeAllCycles = false,
+    employeeId,
+    employeeIds,
+    branchId,
+    preview = false,
+  } = body || {};
+
   const parsed = parsePayrollPeriod(period);
   if (!parsed) {
     return NextResponse.json({ error: 'กรุณาระบุงวดในรูปแบบ YYYY-MM หรือ YYYY-MM-1 / YYYY-MM-2' }, { status: 400 });
@@ -57,7 +68,7 @@ export async function POST(request) {
 
   const results = await Promise.all([
     supabase.from('employee_records').select('employee_id, salary, employment_type'),
-    supabase.from('users').select('employee_id, name, status'),
+    supabase.from('users').select('employee_id, name, status, branch_id, department'),
     supabase.from('payroll_slips').select('id, employee_id, period, status, bonus, driving_pay, sso, calculation_version').like('period', `${month}%`),
     supabase.from('tax_allowances').select('employee_id, data').eq('year', yearBE),
     supabase.from('ot_records').select('employee_id, amount').eq('status', 'approved').gte('ot_date', periodStart).lte('ot_date', periodEnd),
@@ -85,7 +96,19 @@ export async function POST(request) {
     { data: ssoRows },
   ] = results;
 
+  const targetEmployeeId = typeof employeeId === 'string' ? employeeId.trim() : '';
+  const hasExplicitEmployees = Boolean(targetEmployeeId) || (Array.isArray(employeeIds) && employeeIds.length > 0);
+  const { users: scopedUsers, records: scopedRecords, notFound } = scopePayrollTargets(
+    allRecords,
+    activeUsers,
+    { employeeId: targetEmployeeId, employeeIds, branchId },
+  );
+  if (notFound) {
+    return NextResponse.json({ error: 'ไม่พบพนักงานที่เลือก' }, { status: 404 });
+  }
+
   const userNameMap = new Map((activeUsers || []).map((u) => [u.employee_id, u.name || '']));
+  const userDeptMap = new Map((activeUsers || []).map((u) => [u.employee_id, u.department || '']));
   const existing = (monthSlips || []).filter((s) => s.period === parsed.period);
   const priorMonthSsoMap = new Map();
   if (half === 2) {
@@ -96,10 +119,22 @@ export async function POST(request) {
     }
   }
 
-  const cycle = includeAllCycles ? 'all' : (isBiweekly ? 'biweekly' : 'monthly');
+  const effectiveIncludeAllCycles = Boolean(includeAllCycles) || hasExplicitEmployees;
+  const cycle = effectiveIncludeAllCycles ? 'all' : (isBiweekly ? 'biweekly' : 'monthly');
   // ตัดพนักงานที่พ้นสภาพ/ถูกระงับ และแยกพนักงานตามรอบการจ่ายเงิน
-  const records = selectPayrollRecords(allRecords, activeUsers, existing, { cycle });
-  const excludedDetails = explainPayrollExclusions(allRecords, activeUsers, existing, { cycle });
+  const records = selectPayrollRecords(scopedRecords, scopedUsers, existing, { cycle });
+  const excludedDetails = explainPayrollExclusions(scopedRecords, scopedUsers, existing, { cycle });
+
+  if (targetEmployeeId && records.length === 0) {
+    const targetUser = (activeUsers || []).find((u) => u.employee_id === targetEmployeeId);
+    if (targetUser && targetUser.status && targetUser.status !== 'active' && !excludedDetails.some((e) => e.employeeId === targetEmployeeId)) {
+      excludedDetails.push({
+        employeeId: targetEmployeeId,
+        name: targetUser.name || '',
+        reason: 'พนักงานไม่ได้อยู่ในสถานะปฏิบัติงาน (active)',
+      });
+    }
+  }
 
   const existMap = new Map((existing || []).map((s) => [s.employee_id, s]));
   const allowMap = new Map((allowances || []).map((a) => [a.employee_id, a.data || {}]));
@@ -163,6 +198,9 @@ export async function POST(request) {
   let created = 0, updated = 0, skipped = 0;
   const failed = [];
   const skippedDetails = [];
+  const previewItems = [];
+  const savedItems = [];
+
   for (const rec of records || []) {
     const rawSalary = Number(rec.salary) || 0;
     const isDaily = String(rec.employment_type || '').startsWith('daily');
@@ -180,11 +218,17 @@ export async function POST(request) {
 
     const unpaidDays = unpaidMap.get(rec.employee_id) || 0;
     const unpaidDeduction = isDaily ? 0 : Math.round(dailyRate * unpaidDays);
-    const totalDeduction = (loanMap.get(rec.employee_id) || 0) + unpaidDeduction;
+    const loanDeduction = loanMap.get(rec.employee_id) || 0;
+    const totalDeduction = loanDeduction + unpaidDeduction;
     const approvedExpenses = expenseMap.get(rec.employee_id) || 0;
-    const prevBonus = existMap.get(rec.employee_id)?.bonus || 0;
     const prev = existMap.get(rec.employee_id);
-    if (prev && overwrite && prev.status === 'draft' && prev.calculation_version !== 2 && (Number(prevBonus) || approvedExpenses)) {
+    const prevBonus = prev?.bonus || 0;
+    const drivingPay = Number(prev?.driving_pay || 0);
+    const isLegacyConflict = Boolean(
+      prev && overwrite && prev.status === 'draft' && prev.calculation_version !== 2 && (Number(prevBonus) || approvedExpenses)
+    );
+
+    if (!preview && isLegacyConflict) {
       failed.push({ employeeId: rec.employee_id, error: 'สลิปเดิมรวมโบนัสกับเงินเบิก กรุณาตรวจแยกยอดและปรับ calculation_version ก่อนคำนวณทับ' });
       continue;
     }
@@ -193,7 +237,7 @@ export async function POST(request) {
       monthlySalary: baseSalary,
       otMonthly: otMap.get(rec.employee_id) || 0,
       bonusMonthly: prevBonus,
-      drivingPay: Number(prev?.driving_pay || 0),
+      drivingPay,
       reimbursements: approvedExpenses,
       otherDeduction: totalDeduction,
       allowances: allowMap.get(rec.employee_id) || {},
@@ -201,14 +245,67 @@ export async function POST(request) {
       period: parsed.period,
       priorMonthSso: priorMonthSsoMap.get(rec.employee_id) || 0,
     });
+
+    const existingStatus = prev?.status || null;
+    let action = 'create';
+    let skipReason = null;
+    if (isLegacyConflict) {
+      action = 'skip';
+      skipReason = 'สลิปเดิมรวมโบนัสกับเงินเบิก กรุณาตรวจแยกยอดและปรับ calculation_version ก่อนคำนวณทับ';
+    } else if (prev) {
+      if (prev.status !== 'draft') {
+        action = 'skip';
+        skipReason = `มีสลิปงวด ${parsed.period} ที่จ่ายแล้ว (${prev.status}) ระบบปกป้องไม่ให้เขียนทับ`;
+      } else if (!overwrite) {
+        action = 'skip';
+        skipReason = 'มีสลิปสถานะร่างอยู่แล้ว (ไม่ได้ติ๊กคำนวณทับสลิปเดิม)';
+      } else {
+        action = 'overwrite';
+      }
+    }
+
+    const gross = slipData.base_salary + slipData.ot_pay + slipData.bonus + slipData.driving_pay + slipData.reimbursements;
+    const itemSummary = {
+      employeeId: rec.employee_id,
+      name: userNameMap.get(rec.employee_id) || '',
+      department: userDeptMap.get(rec.employee_id) || '',
+      employmentType: rec.employment_type || 'monthly',
+      isDaily,
+      rawSalary,
+      baseSalary: slipData.base_salary,
+      workDays,
+      unpaidDays,
+      unpaidDeduction,
+      otPay: slipData.ot_pay,
+      drivingPay: slipData.driving_pay,
+      bonus: slipData.bonus,
+      reimbursements: slipData.reimbursements,
+      sso: slipData.sso,
+      tax: slipData.tax,
+      loanDeduction,
+      otherDeduction: slipData.deduction,
+      gross,
+      net: slipData.net,
+      existingStatus,
+      action,
+      skipReason,
+    };
+
+    if (preview) {
+      previewItems.push(itemSummary);
+      continue;
+    }
+
     const row = { employee_id: rec.employee_id, period: parsed.period, status: 'draft', calculation_version: 2, recalculation_required: false, ...slipData };
     const { data: result, error: saveError } = await supabase.rpc('save_payroll_draft', { p_row: row, p_overwrite: !!overwrite });
     if (saveError) {
       failed.push({ employeeId: rec.employee_id, error: 'บันทึกสลิปไม่สำเร็จ กรุณาลองใหม่หลังตรวจสอบข้อมูล' });
     } else if (result === 'created') {
       created++;
+      savedItems.push({ ...itemSummary, action: 'create' });
     } else if (result === 'updated') {
       updated++;
+      savedItems.push({ ...itemSummary, action: 'overwrite' });
     } else {
       skipped++;
       skippedDetails.push({
@@ -219,6 +316,17 @@ export async function POST(request) {
           : 'มีสลิปสถานะร่างอยู่แล้ว (ไม่ได้ติ๊กคำนวณทับสลิปเดิม)',
       });
     }
+  }
+
+  if (preview) {
+    return NextResponse.json({
+      preview: true,
+      period: parsed.period,
+      parsed,
+      items: previewItems,
+      excludedDetails,
+      summary: summarizePayrollPreview(previewItems),
+    });
   }
 
   await addAuditEntry({
@@ -235,6 +343,7 @@ export async function POST(request) {
     failed,
     skippedDetails,
     excludedDetails,
+    items: savedItems,
     period: parsed.period,
     periodStart,
     periodEnd,

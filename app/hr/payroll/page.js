@@ -2,11 +2,12 @@
 
 import TmsPayrollPanel from '@/components/hr/TmsPayrollPanel';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ResourceTable from '@/components/hr/ResourceTable';
 import { authHeaders } from '@/components/hr/exportUtils';
 import { confirmDialog } from '@/components/ui/ConfirmDialog';
-import { formatPayrollPeriodLabel, ssoWageCap } from '@/lib/payroll';
+import useDialogFocus from '@/components/ui/useDialogFocus';
+import { formatPayrollPeriodLabel, parsePayrollPeriod, ssoWageCap } from '@/lib/payroll';
 import BrandedDocHeader, {
   BrandedDocFooter,
   BrandedPayslipBreakdown,
@@ -35,24 +36,231 @@ export default function PayrollPage() {
 
   const [payrollRevision, setPayrollRevision] = useState(0);
   const [toast, setToast] = useState(null);
-  const [payrollStats, setPayrollStats] = useState({ totalNet: 0, totalTax: 0, totalSso: 0, count: 0, paidCount: 0 });
+  const [filteredItems, setFilteredItems] = useState([]);
+  const [activeFilters, setActiveFilters] = useState({
+    selectedPeriod: 'all',
+    selectedEmployee: 'all',
+    activeBranch: 'all',
+    selectedDepartment: 'all',
+    statusTab: 'all',
+    search: '',
+  });
+  const payrollStats = useMemo(() => {
+    const list = Array.isArray(filteredItems) ? filteredItems : [];
+    const totalNet = list.reduce((acc, curr) => acc + (Number(curr.net) || 0), 0);
+    const totalTax = list.reduce((acc, curr) => acc + (Number(curr.tax) || 0), 0);
+    const totalSso = list.reduce((acc, curr) => acc + (Number(curr.sso) || 0), 0);
+    const paidCount = list.filter((x) => x.status === 'paid' || x.status === 'notified').length;
+    return { totalNet, totalTax, totalSso, count: list.length, paidCount };
+  }, [filteredItems]);
+  const [exportingFormat, setExportingFormat] = useState(null);
 
-  function showToast(message, type = 'success') {
+  // Single-Employee Payroll Calculator state
+  const [showSingleModal, setShowSingleModal] = useState(false);
+  const [employees, setEmployees] = useState([]);
+  const [employeesLoading, setEmployeesLoading] = useState(false);
+  const [singleEmpSearch, setSingleEmpSearch] = useState('');
+  const [singleEmployeeId, setSingleEmployeeId] = useState('');
+  const [singlePeriod, setSinglePeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [singleCycle, setSingleCycle] = useState('');
+  const [singleOverwrite, setSingleOverwrite] = useState(false);
+  const [singlePreview, setSinglePreview] = useState(null);
+  const [singlePreviewing, setSinglePreviewing] = useState(false);
+  const [singleSaving, setSingleSaving] = useState(false);
+  const [singleError, setSingleError] = useState('');
+  const singleModalRef = useRef(null);
+
+  const closeSingleModal = useCallback(() => {
+    if (singlePreviewing || singleSaving) return;
+    setShowSingleModal(false);
+  }, [singlePreviewing, singleSaving]);
+  useDialogFocus(singleModalRef, showSingleModal, closeSingleModal);
+
+  const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  const handleFilterChange = useCallback((items, filters) => {
+    setFilteredItems(Array.isArray(items) ? items : []);
+    if (filters) {
+      setActiveFilters(filters);
+    }
+  }, []);
+
+  const activeEmployees = useMemo(() => {
+    return (employees || []).filter((e) => !e.status || e.status === 'active');
+  }, [employees]);
+
+  const filteredSingleEmployees = useMemo(() => {
+    const q = singleEmpSearch.trim().toLowerCase();
+    if (!q) return activeEmployees;
+    return activeEmployees.filter((e) => {
+      const id = String(e.employeeId || '').toLowerCase();
+      const name = String(e.name || '').toLowerCase();
+      const dept = String(e.department || '').toLowerCase();
+      return id.includes(q) || name.includes(q) || dept.includes(q);
+    });
+  }, [activeEmployees, singleEmpSearch]);
+
+  const selectedSingleEmployee = useMemo(
+    () => activeEmployees.find((e) => e.employeeId === singleEmployeeId) || null,
+    [activeEmployees, singleEmployeeId],
+  );
+
+  async function openSingleModal() {
+    setSinglePreview(null);
+    setSingleError('');
+    setSingleEmpSearch('');
+    setSingleOverwrite(false);
+
+    const filterPeriod = activeFilters.selectedPeriod && activeFilters.selectedPeriod !== 'all'
+      ? parsePayrollPeriod(activeFilters.selectedPeriod)
+      : null;
+    if (filterPeriod) {
+      setSinglePeriod(filterPeriod.month);
+      setSingleCycle(filterPeriod.half === 1 ? '-1' : filterPeriod.half === 2 ? '-2' : '');
+    } else {
+      setSinglePeriod(new Date().toISOString().slice(0, 7));
+      setSingleCycle('');
+    }
+    if (activeFilters.selectedEmployee && activeFilters.selectedEmployee !== 'all') {
+      setSingleEmployeeId(activeFilters.selectedEmployee);
+    }
+
+    setShowSingleModal(true);
+    setEmployeesLoading(true);
+    try {
+      const res = await fetch('/api/hr/employees', { headers: authHeaders() });
+      const data = await res.json();
+      if (res.ok) {
+        setEmployees(data.employees || []);
+      } else {
+        setSingleError(data.error || 'โหลดรายชื่อพนักงานไม่สำเร็จ');
+      }
+    } catch {
+      setSingleError('ไม่สามารถโหลดรายชื่อพนักงานได้');
+    } finally {
+      setEmployeesLoading(false);
+    }
   }
 
-  const handleItemsChange = (items) => {
-    if (!items || !items.length) {
-      setPayrollStats({ totalNet: 0, totalTax: 0, totalSso: 0, count: 0, paidCount: 0 });
+  async function handlePreviewSinglePayroll() {
+    if (!singleEmployeeId) {
+      setSingleError('กรุณาเลือกพนักงานก่อนคำนวณตัวอย่าง');
       return;
     }
-    const totalNet = items.reduce((acc, curr) => acc + (Number(curr.net) || 0), 0);
-    const totalTax = items.reduce((acc, curr) => acc + (Number(curr.tax) || 0), 0);
-    const totalSso = items.reduce((acc, curr) => acc + (Number(curr.sso) || 0), 0);
-    const paidCount = items.filter((x) => x.status === 'paid').length;
-    setPayrollStats({ totalNet, totalTax, totalSso, count: items.length, paidCount });
-  };
+    setSingleError('');
+    setSinglePreview(null);
+    setSinglePreviewing(true);
+    const targetPeriod = `${singlePeriod}${singleCycle}`;
+    try {
+      const res = await fetch('/api/hr/payroll/generate', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          period: targetPeriod,
+          employeeId: singleEmployeeId,
+          overwrite: singleOverwrite,
+          preview: true,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setSingleError(d.error || 'คำนวณตัวอย่างไม่สำเร็จ');
+        showToast(d.error || 'คำนวณตัวอย่างไม่สำเร็จ', 'error');
+        return;
+      }
+      setSinglePreview(d);
+    } catch {
+      setSingleError('เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์');
+    } finally {
+      setSinglePreviewing(false);
+    }
+  }
+
+  async function handleSaveSinglePayroll() {
+    const previewItem = singlePreview?.items?.[0];
+    if (!previewItem || previewItem.action === 'skip') return;
+    setSingleError('');
+    setSingleSaving(true);
+    const targetPeriod = `${singlePeriod}${singleCycle}`;
+    try {
+      const res = await fetch('/api/hr/payroll/generate', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          period: targetPeriod,
+          employeeId: singleEmployeeId,
+          overwrite: singleOverwrite,
+          preview: false,
+        }),
+      });
+      const d = await res.json();
+      if (res.ok && (d.created > 0 || d.updated > 0)) {
+        const label = d.updated > 0 ? 'อัปเดตสลิป Draft' : 'สร้างสลิป Draft';
+        showToast(`${label} ของ ${singleEmployeeId} งวด ${formatPayrollPeriodLabel(d.period)} สำเร็จ`);
+        setPayrollRevision((v) => v + 1);
+        setShowSingleModal(false);
+      } else {
+        const msg = d.failed?.[0]?.error || d.skippedDetails?.[0]?.reason || d.error || 'บันทึกสลิปไม่สำเร็จ';
+        setSingleError(msg);
+        showToast(msg, 'error');
+      }
+    } catch {
+      setSingleError('เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์');
+    } finally {
+      setSingleSaving(false);
+    }
+  }
+
+  const exportPeriod = activeFilters.selectedPeriod && activeFilters.selectedPeriod !== 'all'
+    ? activeFilters.selectedPeriod
+    : batchPeriod;
+
+  async function handlePayrollExport(format) {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      const params = new URLSearchParams({
+        period: exportPeriod,
+        format,
+      });
+      if (activeFilters.selectedEmployee && activeFilters.selectedEmployee !== 'all') {
+        params.set('employeeId', activeFilters.selectedEmployee);
+      }
+      if (activeFilters.activeBranch && activeFilters.activeBranch !== 'all') {
+        params.set('branchId', String(activeFilters.activeBranch));
+      }
+      const res = await fetch(`/api/hr/payroll/export?${params.toString()}`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        showToast(d.error || 'ส่งออกไฟล์ไม่สำเร็จ', 'error');
+        return;
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";\n]+)"?/i);
+      const filename = match ? decodeURIComponent(match[1]) : `payroll-${format}-${exportPeriod}.csv`;
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`ดาวน์โหลด ${filename} เรียบร้อย`);
+    } catch {
+      showToast('เกิดข้อผิดพลาดในการส่งออกไฟล์', 'error');
+    } finally {
+      setExportingFormat(null);
+    }
+  }
 
   async function handleGeneratePayroll(e) {
     e.preventDefault();
@@ -189,17 +397,24 @@ export default function PayrollPage() {
       </div>
 
       <TmsPayrollPanel onPayrollChange={() => setPayrollRevision(value => value + 1)} />
-      <ResourceTable key={payrollRevision}
+      <ResourceTable
         config={{
           resource: 'payroll',
-        canDelete: false,
+          canDelete: false,
           exportName: 'payroll_slips',
           searchPlaceholder: 'ค้นหารหัส/ชื่อพนักงาน/งวด...',
-          onItemsChange: handleItemsChange,
+          periodField: 'period',
+          employeeFilter: true,
+          departmentFilter: true,
+          refreshTrigger: payrollRevision,
+          onFilterChange: handleFilterChange,
           headerExtra: (
-            <div className="hr-toolbar" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: 12 }}>
+            <div className="hr-toolbar" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
               <button className="hr-btn" onClick={() => { setGenSummary(null); setGenFailures([]); setShowGenModal(true); }}>
                 <span>⚙️</span> คำนวณเงินเดือนอัตโนมัติ
+              </button>
+              <button type="button" className="hr-btn" onClick={openSingleModal}>
+                <span>🧮</span> คำนวณรายคน
               </button>
               <button
                 className="hr-btn hr-btn-primary"
@@ -208,27 +423,40 @@ export default function PayrollPage() {
               >
                 <span>💳</span> ยืนยันจ่ายเงินเดือนทั้งงวด (ออกสลิป & แจ้งเตือน Auto)
               </button>
-              <button
-                className="hr-btn"
-                onClick={() => window.open(`/api/hr/payroll/export?period=${batchPeriod}${batchCycle}&format=bank`, '_blank')}
-                title="ส่งออกไฟล์ CSV สำหรับโอนผ่านธนาคาร"
-              >
-                <span>🏦</span> Export ธนาคาร (CSV)
-              </button>
-              <button
-                className="hr-btn"
-                onClick={() => window.open(`/api/hr/payroll/export?period=${batchPeriod}&format=pnd1`, '_blank')}
-                title="ส่งออกไฟล์ยื่น ภ.ง.ด.1"
-              >
-                <span>📑</span> Export ภ.ง.ด.1
-              </button>
-              <button
-                className="hr-btn"
-                onClick={() => window.open(`/api/hr/payroll/export?period=${batchPeriod}&format=sso`, '_blank')}
-                title="ส่งออกไฟล์ สปส.1-10"
-              >
-                <span>🏥</span> Export สปส.1-10
-              </button>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '4px 10px', borderRadius: 10, background: '#F8FAFC', border: '1px solid var(--hr-border)' }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--hr-text-2)' }}>
+                  งวดส่งออก: <strong style={{ color: 'var(--hr-text)' }}>{formatPayrollPeriodLabel(exportPeriod)}</strong>
+                  {activeFilters.selectedEmployee && activeFilters.selectedEmployee !== 'all' ? ` · ${activeFilters.selectedEmployee}` : ''}
+                  {activeFilters.activeBranch && activeFilters.activeBranch !== 'all' ? ` · สาขา ${activeFilters.activeBranch}` : ''}
+                </span>
+                <button
+                  type="button"
+                  className="hr-btn"
+                  disabled={!!exportingFormat}
+                  onClick={() => handlePayrollExport('bank')}
+                  title={`ส่งออกไฟล์ CSV สำหรับโอนผ่านธนาคาร (งวด ${exportPeriod})`}
+                >
+                  <span>🏦</span> {exportingFormat === 'bank' ? 'กำลังส่งออก...' : 'Export ธนาคาร (CSV)'}
+                </button>
+                <button
+                  type="button"
+                  className="hr-btn"
+                  disabled={!!exportingFormat}
+                  onClick={() => handlePayrollExport('pnd1')}
+                  title={`ส่งออกไฟล์ยื่น ภ.ง.ด.1 (งวด ${exportPeriod})`}
+                >
+                  <span>📑</span> {exportingFormat === 'pnd1' ? 'กำลังส่งออก...' : 'Export ภ.ง.ด.1'}
+                </button>
+                <button
+                  type="button"
+                  className="hr-btn"
+                  disabled={!!exportingFormat}
+                  onClick={() => handlePayrollExport('sso')}
+                  title={`ส่งออกไฟล์ สปส.1-10 (งวด ${exportPeriod})`}
+                >
+                  <span>🏥</span> {exportingFormat === 'sso' ? 'กำลังส่งออก...' : 'Export สปส.1-10'}
+                </button>
+              </div>
             </div>
           ),
           columns: [
@@ -492,6 +720,240 @@ export default function PayrollPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal คำนวณเงินเดือนรายคน + Preview */}
+      {showSingleModal && (
+        <div className="hr-modal-overlay" onClick={closeSingleModal}>
+          <div
+            ref={singleModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="single-payroll-modal-title"
+            className="hr-modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: 620 }}
+          >
+            <div className="hr-modal-header">
+              <div id="single-payroll-modal-title" className="hr-modal-title">🧮 คำนวณเงินเดือนรายคน (พร้อมตัวอย่างก่อนบันทึก)</div>
+              <button type="button" className="hr-modal-close" onClick={closeSingleModal} aria-label="ปิดหน้าต่าง">✕</button>
+            </div>
+
+            {singleError && (
+              <div role="alert" style={{ background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', padding: 12, borderRadius: 12, marginBottom: 12, fontSize: 13 }}>
+                {singleError}
+              </div>
+            )}
+
+            <div className="hr-field">
+              <label htmlFor="single-emp-search">ค้นหาและเลือกพนักงาน *</label>
+              <input
+                id="single-emp-search"
+                type="text"
+                className="hr-input"
+                placeholder="พิมพ์รหัสพนักงาน ชื่อ หรือแผนกเพื่อกรอง..."
+                value={singleEmpSearch}
+                onChange={(e) => setSingleEmpSearch(e.target.value)}
+                style={{ marginBottom: 6 }}
+              />
+              <select
+                aria-label="เลือกพนักงาน"
+                className="hr-input"
+                value={singleEmployeeId}
+                disabled={employeesLoading}
+                onChange={(e) => {
+                  setSingleEmployeeId(e.target.value);
+                  setSinglePreview(null);
+                  setSingleError('');
+                }}
+              >
+                <option value="">{employeesLoading ? 'กำลังโหลดรายชื่อพนักงาน...' : '— เลือกพนักงาน —'}</option>
+                {filteredSingleEmployees.map((emp) => (
+                  <option key={emp.employeeId} value={emp.employeeId}>
+                    {emp.employeeId} — {emp.name}{emp.department ? ` (${emp.department})` : ''}
+                  </option>
+                ))}
+                {!employeesLoading && filteredSingleEmployees.length === 0 && (
+                  <option value="" disabled>ไม่พบพนักงานที่ตรงกับคำค้นหา</option>
+                )}
+              </select>
+              {selectedSingleEmployee && (
+                <div style={{ fontSize: 12, color: 'var(--hr-text-3)', marginTop: 4 }}>
+                  ประเภทการจ้าง: {selectedSingleEmployee.employmentType === 'daily'
+                    ? (selectedSingleEmployee.payCycle === 'biweekly' ? 'รายวัน (รอบทุก 15 วัน)' : 'รายวัน (รวบจ่ายสิ้นเดือน)')
+                    : 'รายเดือน'}
+                  {selectedSingleEmployee.salary ? ` · ฐาน ${baht(selectedSingleEmployee.salary)}` : ''}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10, marginTop: 10 }}>
+              <div className="hr-field">
+                <label htmlFor="single-period-input">ประจำงวด (YYYY-MM) *</label>
+                <input
+                  id="single-period-input"
+                  type="month"
+                  className="hr-input"
+                  value={singlePeriod}
+                  onChange={(e) => {
+                    setSinglePeriod(e.target.value);
+                    setSinglePreview(null);
+                    setSingleError('');
+                  }}
+                  required
+                />
+              </div>
+              <div className="hr-field">
+                <label htmlFor="single-cycle-select">รอบการจ่ายเงิน *</label>
+                <select
+                  id="single-cycle-select"
+                  className="hr-input"
+                  value={singleCycle}
+                  onChange={(e) => {
+                    setSingleCycle(e.target.value);
+                    setSinglePreview(null);
+                    setSingleError('');
+                  }}
+                >
+                  <option value="">ทั้งเดือน (1–สิ้นเดือน)</option>
+                  <option value="-1">ครึ่งเดือนแรก (-1)</option>
+                  <option value="-2">ครึ่งเดือนหลัง (-2)</option>
+                </select>
+              </div>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, margin: '12px 0', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={singleOverwrite}
+                onChange={(e) => {
+                  setSingleOverwrite(e.target.checked);
+                  setSinglePreview(null);
+                  setSingleError('');
+                }}
+              />
+              <span>คำนวณทับสลิป Draft เดิม</span>
+            </label>
+
+            {singlePreview && singlePreview.items?.length === 0 && (
+              <div role="status" style={{ background: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', padding: 12, borderRadius: 12, marginBottom: 12, fontSize: 13 }}>
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>ไม่สามารถสร้างตัวอย่างสลิปได้</div>
+                <div>{singlePreview.excludedDetails?.[0]?.reason || 'ไม่พบข้อมูลที่เข้าเกณฑ์คำนวณสำหรับพนักงานคนนี้ในงวดที่เลือก'}</div>
+              </div>
+            )}
+
+            {singlePreview?.items?.[0] && (() => {
+              const item = singlePreview.items[0];
+              const actionBadge = item.action === 'create'
+                ? { bg: '#DCFCE7', color: '#166534', text: 'จะสร้างสลิป Draft ใหม่' }
+                : item.action === 'overwrite'
+                  ? { bg: '#FEF3C7', color: '#92400E', text: 'จะคำนวณทับสลิป Draft เดิม' }
+                  : { bg: '#FEE2E2', color: '#991B1B', text: `ข้าม: ${item.skipReason || 'ไม่สามารถเขียนทับได้'}` };
+              return (
+                <div
+                  role="status"
+                  style={{
+                    background: '#F8FAFC',
+                    border: '1px solid #CBD5E1',
+                    borderRadius: 14,
+                    padding: 14,
+                    marginBottom: 14,
+                    fontSize: 13,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10, paddingBottom: 8, borderBottom: '1px solid #E2E8F0' }}>
+                    <div>
+                      <strong>{item.employeeId}</strong>{item.name ? ` · ${item.name}` : ''}
+                      <div style={{ fontSize: 12, color: '#64748B' }}>งวด {formatPayrollPeriodLabel(singlePreview.period)}</div>
+                    </div>
+                    <span style={{ padding: '4px 10px', borderRadius: 999, fontSize: 12, fontWeight: 700, background: actionBadge.bg, color: actionBadge.color }}>
+                      {actionBadge.text}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+                    <div style={{ background: '#FFFFFF', border: '1px solid #BBF7D0', borderRadius: 10, padding: 10 }}>
+                      <div style={{ fontWeight: 700, color: '#166534', marginBottom: 6 }}>รายรับ (Earnings)</div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>เงินเดือนฐาน ({item.workDays} วันทำงาน)</span>
+                        <strong>{baht(item.baseSalary)}</strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>ค่าล่วงเวลา OT</span>
+                        <span>+{baht(item.otPay)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>ค่าเที่ยว TMS</span>
+                        <span>+{baht(item.drivingPay)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>โบนัส</span>
+                        <span>+{baht(item.bonus)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                        <span>ค่าเบิก (ไม่หักภาษี)</span>
+                        <span>+{baht(item.reimbursements)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #E2E8F0', paddingTop: 6, fontWeight: 700, color: '#047857' }}>
+                        <span>รวมรายรับ</span>
+                        <span>{baht(item.gross)}</span>
+                      </div>
+                    </div>
+
+                    <div style={{ background: '#FFFFFF', border: '1px solid #FECDD3', borderRadius: 10, padding: 10 }}>
+                      <div style={{ fontWeight: 700, color: '#991B1B', marginBottom: 6 }}>รายการหัก (Deductions)</div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>หักลาไม่รับค่าจ้าง ({item.unpaidDays} วัน)</span>
+                        <span>-{baht(item.unpaidDeduction)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>หักประกันสังคม (SSO)</span>
+                        <span>-{baht(item.sso)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>หักภาษี ณ ที่จ่าย</span>
+                        <span>-{baht(item.tax)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                        <span>หักกู้ยืม</span>
+                        <span>-{baht(item.loanDeduction)}</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #E2E8F0', paddingTop: 6, fontWeight: 700, color: '#B91C1C' }}>
+                        <span>รวมรายการหัก</span>
+                        <span>-{baht(item.unpaidDeduction + item.sso + item.tax + item.loanDeduction)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, padding: '10px 14px', borderRadius: 10, background: '#ECFDF5', border: '1px solid #86EFAC' }}>
+                    <span style={{ fontWeight: 700, color: '#065F46', fontSize: 14 }}>ยอดรับสุทธิ (Net Pay)</span>
+                    <strong style={{ fontSize: 20, color: '#15803D', fontVariantNumeric: 'tabular-nums' }}>{baht(item.net)}</strong>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="hr-modal-actions" style={{ marginTop: 14 }}>
+              <button type="button" className="hr-btn" onClick={closeSingleModal} disabled={singlePreviewing || singleSaving}>ปิด</button>
+              <button
+                type="button"
+                className="hr-btn"
+                onClick={handlePreviewSinglePayroll}
+                disabled={singlePreviewing || singleSaving || !singleEmployeeId}
+              >
+                {singlePreviewing ? '⏳ กำลังคำนวณตัวอย่าง...' : '🔍 คำนวณตัวอย่าง (Preview)'}
+              </button>
+              <button
+                type="button"
+                className="hr-btn hr-btn-primary"
+                onClick={handleSaveSinglePayroll}
+                disabled={singleSaving || singlePreviewing || !singlePreview?.items?.[0] || singlePreview.items[0].action === 'skip'}
+              >
+                {singleSaving ? '⏳ กำลังบันทึก...' : '💾 บันทึกเป็นสลิป Draft'}
+              </button>
+            </div>
           </div>
         </div>
       )}
