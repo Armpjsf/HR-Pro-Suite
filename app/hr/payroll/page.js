@@ -19,6 +19,31 @@ import BrandedDocHeader, {
 const baht = (v) => Number(v || 0).toLocaleString('th-TH') + ' ฿';
 const num = (v) => Number(v || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+// Keep the columns stable so filter notifications don't trigger another filtering pass.
+const PAYROLL_COLUMNS = [
+  { key: 'id', label: 'SLIP ID', format: (v) => `PR${String(v).padStart(4, '0')}` },
+  { key: 'period', label: 'งวด', format: formatPayrollPeriodLabel },
+  { key: 'employee_id', label: 'พนักงาน' },
+  { key: 'base_salary', label: 'ฐาน', format: baht },
+  { key: 'ot_pay', label: 'OT', format: (v) => '+' + baht(v) },
+  { key: 'driving_pay', label: 'ค่าเที่ยว TMS', format: (v) => '+' + baht(v) },
+  { key: 'recalculation_required', label: 'การคำนวณ', format: (v) => v ? 'ต้องคำนวณใหม่ก่อนจ่าย' : 'พร้อมตรวจ' },
+  { key: 'bonus', label: 'โบนัส', format: (v) => '+' + baht(v) },
+  { key: 'reimbursements', label: 'คืนค่าใช้จ่าย', format: (v) => '+' + baht(v) },
+  { key: 'tax', label: 'ภาษี', format: (v) => '-' + baht(v) },
+  { key: 'sso', label: 'ปกส.', format: (v) => '-' + baht(v) },
+  { key: 'deduction', label: 'หักอื่นๆ', format: (v) => '-' + baht(v) },
+  {
+    key: 'net', label: 'สุทธิ',
+    format: (v) => <strong style={{ color: 'var(--hr-green)' }}>{baht(v)}</strong>,
+  },
+  {
+    key: 'status', label: 'สถานะ',
+    badge: { draft: 'gray', paid: 'green', notified: 'blue' },
+    badgeLabels: { draft: 'ร่าง', paid: 'จ่ายแล้ว (ออกสลิปแล้ว)', notified: 'แจ้งสลิปแล้ว' },
+  },
+];
+
 export default function PayrollPage() {
   const [viewSlip, setViewSlip] = useState(null);
   const [showGenModal, setShowGenModal] = useState(false);
@@ -459,29 +484,7 @@ export default function PayrollPage() {
               </div>
             </div>
           ),
-          columns: [
-            { key: 'id', label: 'SLIP ID', format: (v) => `PR${String(v).padStart(4, '0')}` },
-            { key: 'period', label: 'งวด', format: formatPayrollPeriodLabel },
-            { key: 'employee_id', label: 'พนักงาน' },
-            { key: 'base_salary', label: 'ฐาน', format: baht },
-            { key: 'ot_pay', label: 'OT', format: (v) => '+' + baht(v) },
-            { key: 'driving_pay', label: 'ค่าเที่ยว TMS', format: (v) => '+' + baht(v) },
-            { key: 'recalculation_required', label: 'การคำนวณ', format: (v) => v ? 'ต้องคำนวณใหม่ก่อนจ่าย' : 'พร้อมตรวจ' },
-            { key: 'bonus', label: 'โบนัส', format: (v) => '+' + baht(v) },
-            { key: 'reimbursements', label: 'คืนค่าใช้จ่าย', format: (v) => '+' + baht(v) },
-            { key: 'tax', label: 'ภาษี', format: (v) => '-' + baht(v) },
-            { key: 'sso', label: 'ปกส.', format: (v) => '-' + baht(v) },
-            { key: 'deduction', label: 'หักอื่นๆ', format: (v) => '-' + baht(v) },
-            {
-              key: 'net', label: 'สุทธิ',
-              format: (v) => <strong style={{ color: 'var(--hr-green)' }}>{baht(v)}</strong>,
-            },
-            {
-              key: 'status', label: 'สถานะ',
-              badge: { draft: 'gray', paid: 'green', notified: 'blue' },
-              badgeLabels: { draft: 'ร่าง', paid: 'จ่ายแล้ว (ออกสลิปแล้ว)', notified: 'แจ้งสลิปแล้ว' },
-            },
-          ],
+          columns: PAYROLL_COLUMNS,
           fields: [
             { key: 'employee_id', label: 'พนักงาน', type: 'employee', required: true },
             {
