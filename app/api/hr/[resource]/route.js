@@ -5,6 +5,7 @@ import { requireMenu, resourceMenuKey } from '@/lib/hr-access';
 import { createNotification } from '@/lib/notifications';
 import { preparePayrollDraft } from '@/lib/payroll';
 import { enrichHalfDayLeaves } from '@/lib/work-calendar';
+import { rowProblem, findHolidays, toBranchId } from '@/lib/holiday-rules';
 
 /**
  * GET /api/hr/[resource] — list (รองรับ ?q=, ?eq_<col>=, ?dateCol=&endDateCol=&from=&to=&limit=)
@@ -153,6 +154,15 @@ export async function POST(request, { params }) {
         error: `ห้องนี้ถูกจองแล้วในช่วงเวลาดังกล่าว (${c.start_time.slice(0, 5)} - ${c.end_time.slice(0, 5)}: ${c.title || 'ไม่มีชื่อ'})`,
       }, { status: 409 });
     }
+  }
+
+  if (def.table === 'holidays') {
+    const problem = rowProblem(row);
+    if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+    try {
+      const [same] = await findHolidays(supabase, row.holiday_date, toBranchId(row.branch_id));
+      if (same) return NextResponse.json({ error: `วันที่ ${row.holiday_date} ของสาขานี้มีวันหยุด "${same.name}" อยู่แล้ว` }, { status: 409 });
+    } catch (e) { return NextResponse.json({ error: e.message }, { status: 500 }); }
   }
 
   const { data, error: dbError } = await supabase.from(def.table).insert(row).select().single();

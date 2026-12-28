@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireMenu } from '@/lib/hr-access';
 import { supabase } from '@/lib/supabase';
 import { addAuditEntry } from '@/lib/db';
+import { rowProblem, saveHoliday, toBranchId } from '@/lib/holiday-rules';
 
 export async function POST(request) {
   const { user, error, status } = await requireMenu(request, 'holidays');
@@ -15,33 +16,33 @@ export async function POST(request) {
       return NextResponse.json({ error: 'ไม่พบรายการวันหยุดที่ต้องการบันทึก' }, { status: 400 });
     }
 
-    const bId = branchId !== undefined && branchId !== null && branchId !== '' ? Number(branchId) : null;
+    const bId = toBranchId(branchId);
+
+    // ตรวจทุกแถวก่อนเขียน: ถ้ามีแถวผิดจะไม่บันทึกเลย
+    const problems = [];
+    const byDate = new Map();
+    holidays.forEach((h, i) => {
+      const problem = rowProblem(h);
+      if (problem) { problems.push(`แถว ${i + 1}: ${problem}`); return; }
+      const same = byDate.get(h.holiday_date);
+      if (same && same.name.trim() !== h.name.trim()) problems.push(`แถว ${i + 1}: วันที่ ${h.holiday_date} ซ้ำกับ "${same.name.trim()}" กรุณาลบให้เหลือแถวเดียว`);
+      byDate.set(h.holiday_date, h);
+    });
+    if (problems.length) {
+      return NextResponse.json({ error: `ยังไม่ได้บันทึก · ${problems.join(' · ')}`, errors: problems }, { status: 400 });
+    }
 
     let inserted = 0;
     let updated = 0;
+    const errors = [];
 
-    for (const h of holidays) {
-      if (!h.holiday_date || !h.name) continue;
-
-      let query = supabase.from('holidays').select('id').eq('holiday_date', h.holiday_date);
-      query = bId !== null ? query.eq('branch_id', bId) : query.is('branch_id', null);
-
-      const { data: exist } = await query.maybeSingle();
-
-      if (exist) {
-        await supabase.from('holidays').update({
-          name: h.name.trim(),
-          note: h.note ? h.note.trim() : null,
-        }).eq('id', exist.id);
-        updated++;
-      } else {
-        await supabase.from('holidays').insert({
-          holiday_date: h.holiday_date,
-          name: h.name.trim(),
-          note: h.note ? h.note.trim() : null,
-          branch_id: bId,
-        });
-        inserted++;
+    for (const h of byDate.values()) {
+      try {
+        const outcome = await saveHoliday(supabase, { ...h, branch_id: bId });
+        if (outcome === 'created') inserted++;
+        else updated++;
+      } catch (e) {
+        errors.push(`${h.holiday_date} ${h.name.trim()}: ${e.message}`);
       }
     }
 
@@ -52,11 +53,12 @@ export async function POST(request) {
     });
 
     return NextResponse.json({
-      success: true,
+      success: errors.length === 0,
       inserted,
       updated,
+      errors,
       total: inserted + updated,
-      message: `บันทึกวันหยุดสำเร็จทั้งหมด ${inserted + updated} รายการ (เพิ่มใหม่ ${inserted} · ปรับปรุง ${updated})`,
+      message: `บันทึกวันหยุด ${inserted + updated} รายการ (เพิ่มใหม่ ${inserted} · ปรับปรุง ${updated}${errors.length ? ` · ไม่สำเร็จ ${errors.length}` : ''})`,
     });
   } catch (err) {
     console.error('[batch-holidays] error:', err);

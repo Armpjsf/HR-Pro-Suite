@@ -272,3 +272,53 @@ test('employee PUT is a partial update: fields the client omits keep their store
   assert.equal((await put({ employmentType: 'daily', payCycle: 'biweekly' })).status, 200);
   assert.equal((await record()).employment_type, 'daily:biweekly');
 });
+
+test('holidays: import and AI batch never duplicate a date per branch and report failures', async () => {
+  const { db, hrCookie } = await ready();
+  const importer = await import('../app/api/hr/import/route.js');
+  const batch = await import('../app/api/hr/holidays/batch/route.js');
+  const list = await import('../app/api/hr/[resource]/route.js');
+  const count = async () => (await db.query("select count(*)::int as n from holidays where holiday_date in ('2027-05-03','2027-05-04')")).rows[0].n;
+
+  const rows = [
+    { holiday_date: '2027-05-03', name: 'ชดเชยวันแรงงาน' },
+    { holiday_date: '2027-05-03', name: 'ซ้ำในไฟล์' },
+    { holiday_date: '2027-02-30', name: 'วันไม่มีจริง' },
+  ];
+  const first = await (await importer.POST(json(hrCookie, 'POST', '/api/hr/import', { type: 'holidays', rows }))).json();
+  assert.deepEqual([first.created, first.updated, first.errors.length], [1, 0, 2]);
+  const second = await (await importer.POST(json(hrCookie, 'POST', '/api/hr/import', { type: 'holidays', rows: rows.slice(0, 1) }))).json();
+  assert.deepEqual([second.created, second.updated], [0, 1]);
+  assert.equal(await count(), 1);
+
+  const conflict = await batch.POST(json(hrCookie, 'POST', '/api/hr/holidays/batch', { holidays: [
+    { holiday_date: '2027-05-04', name: 'ก' }, { holiday_date: '2027-05-04', name: 'ข' },
+  ] }));
+  assert.equal(conflict.status, 400);
+  assert.equal(await count(), 1, 'a rejected batch writes nothing');
+
+  const saved = await (await batch.POST(json(hrCookie, 'POST', '/api/hr/holidays/batch', { holidays: [
+    { holiday_date: '2027-05-03', name: 'ชดเชยวันแรงงาน' }, { holiday_date: '2027-05-04', name: 'ก' },
+  ] }))).json();
+  assert.deepEqual([saved.success, saved.inserted, saved.updated], [true, 1, 1]);
+
+  const manual = await list.POST(json(hrCookie, 'POST', '/api/hr/holidays', { holiday_date: '2027-05-04', name: 'ซ้ำ' }), { params: Promise.resolve({ resource: 'holidays' }) });
+  assert.equal(manual.status, 409);
+  assert.equal(await count(), 2);
+});
+
+test('holidays: scan warnings flag the mistakes a rule can see', async () => {
+  const { scanWarnings } = await import('../lib/holiday-rules.js');
+  const rows = [
+    { holiday_date: '2027-02-21', name: 'ชดเชยมาฆบูชา' },
+    { holiday_date: '2027-12-06', name: 'ชดเชย', applies_to: 'monthly' },
+    { holiday_date: '2027-12-06', name: 'ชดเชย' },
+    { holiday_date: '2027-04-17', name: 'วันหยุดพักผ่อนประจำปี' },
+    { holiday_date: '2027-05-20', name: 'วันวิสาขบูชา' },
+  ];
+  const w = scanWarnings(rows, { branchId: '1', existing: [{ holiday_date: '2027-05-20', name: 'เดิม', branch_id: 1 }] });
+  assert.match(w[0].join(), /อาทิตย์/);
+  assert.match(w[1].join(), /ซ้ำ.*รายเดือน/);
+  assert.match(w[3].join(), /เสาร์.*พักร้อน/);
+  assert.match(w[4].join(), /มีอยู่แล้ว: เดิม/);
+});

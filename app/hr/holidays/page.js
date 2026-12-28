@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import ResourceTable from '@/components/hr/ResourceTable';
 import { authHeaders } from '@/components/hr/exportUtils';
+import { scanWarnings } from '@/lib/holiday-rules';
 
 export default function HolidaysPage() {
   const [showScanModal, setShowScanModal] = useState(false);
@@ -15,6 +16,11 @@ export default function HolidaysPage() {
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [toast, setToast] = useState(null);
   const fileInputRef = useRef(null);
+  const [existing, setExisting] = useState([]);
+  const [existingFailed, setExistingFailed] = useState(false);
+  const [skipped, setSkipped] = useState(0);
+  const [checked, setChecked] = useState(false);
+  const [saveErrors, setSaveErrors] = useState([]);
 
   function showToast(message, type = 'success') {
     setToast({ message, type });
@@ -37,6 +43,8 @@ export default function HolidaysPage() {
 
     setScanning(true);
     setExtractedHolidays(null);
+    setChecked(false);
+    setSaveErrors([]);
 
     try {
       const formData = new FormData();
@@ -54,6 +62,18 @@ export default function HolidaysPage() {
       if (!data.holidays || data.holidays.length === 0) {
         showToast('ไม่พบรายการวันหยุดในเอกสารที่แนบ กรุณาตรวจสอบไฟล์อีกครั้ง', 'error');
       } else {
+        // โหลดวันหยุดเดิมไว้เทียบ ถ้าโหลดไม่ได้ต้องบอก ไม่ให้เข้าใจว่าไม่มีรายการชน
+        const years = data.holidays.map((h) => h.holiday_date.slice(0, 4)).sort();
+        try {
+          const current = await fetch(`/api/hr/holidays?dateCol=holiday_date&from=${years[0]}-01-01&to=${years.at(-1)}-12-31`, { headers: authHeaders() });
+          if (!current.ok) throw new Error('read failed');
+          setExisting((await current.json()).items || []);
+          setExistingFailed(false);
+        } catch {
+          setExisting([]);
+          setExistingFailed(true);
+        }
+        setSkipped(data.skipped || 0);
         setExtractedHolidays(data.holidays);
         showToast(`AI ตรวจพบ ${data.holidays.length} วันหยุด กรุณาตรวจทานและกดยืนยันบันทึก`, 'success');
       }
@@ -79,7 +99,16 @@ export default function HolidaysPage() {
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'บันทึกไม่สำเร็จ');
+      if (!res.ok) {
+        setSaveErrors(data.errors || []);
+        throw new Error(data.errors?.length ? 'ยังไม่ได้บันทึก กรุณาแก้แถวที่แจ้ง' : data.error || 'บันทึกไม่สำเร็จ');
+      }
+      if (data.errors?.length) {
+        setSaveErrors(data.errors);
+        setRefreshTrigger((prev) => prev + 1);
+        showToast(data.message, 'error');
+        return;
+      }
 
       showToast(data.message || 'บันทึกวันหยุดเข้าสู่ระบบสำเร็จ', 'success');
       setShowScanModal(false);
@@ -93,7 +122,12 @@ export default function HolidaysPage() {
     }
   }
 
+  const warnings = extractedHolidays ? scanWarnings(extractedHolidays, { existing, branchId: targetBranchId }) : [];
+  const flagged = warnings.filter((w) => w.length).length;
+
   const updateHolidayRow = (index, field, val) => {
+    setChecked(false);
+    setSaveErrors([]);
     setExtractedHolidays((prev) => {
       const next = [...prev];
       next[index] = { ...next[index], [field]: val };
@@ -102,6 +136,8 @@ export default function HolidaysPage() {
   };
 
   const removeHolidayRow = (index) => {
+    setChecked(false);
+    setSaveErrors([]);
     setExtractedHolidays((prev) => prev.filter((_, i) => i !== index));
   };
 
@@ -276,6 +312,14 @@ export default function HolidaysPage() {
                   </div>
                 </div>
 
+                {(flagged > 0 || skipped > 0 || existingFailed) && (
+                  <div role="alert" style={{ marginBottom: 10, padding: '9px 12px', borderRadius: 12, background: '#FFF7ED', border: '1px solid #FED7AA', color: '#9A3412', fontSize: 12.5 }}>
+                    {flagged > 0 && <div>มี {flagged} แถวที่ควรตรวจ ดูคำเตือนใต้ชื่อวันหยุด</div>}
+                    {skipped > 0 && <div>AI อ่านวันที่ไม่ได้ {skipped} แถว จึงไม่แสดงในตาราง</div>}
+                    {existingFailed && <div>โหลดวันหยุดเดิมไม่สำเร็จ จึงยังไม่ได้เทียบรายการซ้ำ</div>}
+                  </div>
+                )}
+
                 <div style={{ maxHeight: '340px', overflowY: 'auto', border: '1px solid var(--hr-border)', borderRadius: 12 }}>
                   <table className="hr-table" style={{ margin: 0, fontSize: 12.5 }}>
                     <thead>
@@ -306,6 +350,9 @@ export default function HolidaysPage() {
                               value={row.name}
                               onChange={(e) => updateHolidayRow(idx, 'name', e.target.value)}
                             />
+                            {warnings[idx]?.map((w) => (
+                              <div key={w} style={{ color: '#9A3412', fontSize: 11, marginTop: 3 }}>⚠ {w}</div>
+                            ))}
                           </td>
                           <td>
                             <input
@@ -334,6 +381,17 @@ export default function HolidaysPage() {
                   </table>
                 </div>
 
+                {saveErrors.length > 0 && (
+                  <div role="alert" style={{ marginTop: 10, color: 'var(--hr-red)', fontSize: 12.5, maxHeight: 90, overflowY: 'auto' }}>
+                    {saveErrors.map((e) => <div key={e}>{e}</div>)}
+                  </div>
+                )}
+
+                <label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12, fontSize: 13 }}>
+                  <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+                  ตรวจวันที่ทุกแถวกับประกาศต้นฉบับแล้ว (รวมวันที่อาจตกหล่น)
+                </label>
+
                 <div className="hr-modal-actions" style={{ marginTop: 16 }}>
                   <button
                     type="button"
@@ -346,7 +404,7 @@ export default function HolidaysPage() {
                   <button
                     type="button"
                     className="hr-btn hr-btn-primary"
-                    disabled={saving || extractedHolidays.length === 0}
+                    disabled={saving || !checked || extractedHolidays.length === 0}
                     onClick={handleSaveBatch}
                     style={{ background: '#16A34A', borderColor: '#16A34A' }}
                   >

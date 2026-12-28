@@ -5,6 +5,7 @@ import { requireMenu, resourceMenuKey } from '@/lib/hr-access';
 import { HR_MENUS } from '@/lib/hr-menus';
 import { createNotification } from '@/lib/notifications';
 import { preparePayrollDraft, isFinalPayroll } from '@/lib/payroll';
+import { rowProblem, findHolidays, toBranchId } from '@/lib/holiday-rules';
 
 const STATUS_TH = { 
   approved: 'อนุมัติแล้ว', 
@@ -78,6 +79,22 @@ export async function PUT(request, { params }) {
   }
   if (Object.keys(updates).length === 0) {
     return NextResponse.json({ error: 'ไม่มีข้อมูลให้แก้ไข' }, { status: 400 });
+  }
+
+  if (def.table === 'holidays') {
+    const { data: old, error: readError } = await supabase.from('holidays').select('*').eq('id', id).maybeSingle();
+    if (readError) return NextResponse.json({ error: readError.message }, { status: 500 });
+    if (!old) return NextResponse.json({ error: 'ไม่พบข้อมูล' }, { status: 404 });
+    const next = { ...old, ...updates };
+    const problem = rowProblem(next);
+    if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+    // ตรวจซ้ำเฉพาะตอนย้ายวันหรือสาขา เพื่อให้ยังแก้ชื่อรายการที่เคยซ้ำอยู่ได้
+    if (next.holiday_date !== String(old.holiday_date).slice(0, 10) || toBranchId(next.branch_id) !== toBranchId(old.branch_id)) {
+      try {
+        const same = (await findHolidays(supabase, next.holiday_date, toBranchId(next.branch_id))).find((h) => String(h.id) !== String(id));
+        if (same) return NextResponse.json({ error: `วันที่ ${next.holiday_date} ของสาขานี้มีวันหยุด "${same.name}" อยู่แล้ว` }, { status: 409 });
+      } catch (e) { return NextResponse.json({ error: e.message }, { status: 500 }); }
+    }
   }
 
   const { data, error: dbError } = await supabase

@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { requireMenu, canAssignRole } from '@/lib/hr-access';
 import { supabase } from '@/lib/supabase';
 import { addAuditEntry } from '@/lib/db';
+import { rowProblem, saveHoliday } from '@/lib/holiday-rules';
 import { generateTempPassword, validateNewPassword } from '@/lib/passwords';
 
 const MENU_BY_TYPE = { employees: 'employees', branches: 'branches', holidays: 'holidays' };
@@ -56,17 +57,25 @@ export async function POST(request) {
       else existing ? result.updated++ : result.created++;
     }
   } else if (type === 'holidays') {
+    const seen = new Map();
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       const date = str(r.holiday_date);
       const name = str(r.name);
-      if (!date || !name) { result.errors.push(`แถว ${i + 2}: ต้องมีวันที่และชื่อวันหยุด`); continue; }
+      const problem = rowProblem({ holiday_date: date, name });
+      if (problem) { result.errors.push(`แถว ${i + 2}: ${problem}`); continue; }
       const bcode = str(r.branch_code).toUpperCase();
       const branch_id = bcode ? (branchMap.get(bcode) ?? null) : null;
       if (bcode && branch_id === null) { result.errors.push(`แถว ${i + 2}: ไม่พบสาขา "${bcode}"`); continue; }
-      const { error: e } = await supabase.from('holidays').insert({ holiday_date: date, name, branch_id, note: str(r.note) || null });
-      if (e) result.errors.push(`แถว ${i + 2} (${name}): ${e.message}`);
-      else result.created++;
+      const key = `${date}|${branch_id}`;
+      if (seen.has(key)) { result.errors.push(`แถว ${i + 2} (${name}): วันและสาขาซ้ำกับแถว ${seen.get(key)} ในไฟล์ จึงไม่นำเข้า`); continue; }
+      seen.set(key, i + 2);
+      try {
+        const outcome = await saveHoliday(supabase, { holiday_date: date, name, branch_id, note: str(r.note) });
+        result[outcome]++;
+      } catch (e) {
+        result.errors.push(`แถว ${i + 2} (${name}): ${e.message}`);
+      }
     }
   } else if (type === 'employees') {
     for (let i = 0; i < rows.length; i++) {
