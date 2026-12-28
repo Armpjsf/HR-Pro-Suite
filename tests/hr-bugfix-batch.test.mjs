@@ -183,7 +183,13 @@ test('shifts: duplicates are removed by the migration, unique per day, bulk upse
   const { rows: [count] } = await db.query("select count(*)::int as n from shifts where employee_id='EMP-E1' and shift_date between '2026-12-01' and '2026-12-07'");
   assert.equal(count.n, 7, 'running bulk twice must not duplicate rows');
 
+  const off = await bulk.POST(json(hrCookie, 'POST', '/api/hr/shifts/bulk', { ...body, end_date: '2026-12-01', shift_type: 'off', off_days: [] }));
+  assert.equal(off.status, 200, await off.clone().text());
+  const { rows: [offRow] } = await db.query("select shift_type, start_time, end_time from shifts where employee_id='EMP-E1' and shift_date='2026-12-01'");
+  assert.deepEqual(offRow, { shift_type: 'off', start_time: null, end_time: null }, 'a day off overwrites the old shift and carries no hours');
+
   for (const bad of [
+    { ...body, shift_type: 'nonsense' },
     { ...body, end_date: '2026-11-01' },
     { ...body, start_date: 'abc' },
     { ...body, start_date: '2020-01-01', end_date: '2026-12-31' },

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import ResourceTable from '@/components/hr/ResourceTable';
+import BulkShiftModal from './BulkShiftModal';
 import {
   exportExcel,
   exportCSV,
@@ -61,6 +62,8 @@ export default function ShiftsPage() {
   const [branches, setBranches] = useState([]);
   const [patterns, setPatterns] = useState([]);
   const [modalDate, setModalDate] = useState(null);
+  const [showBulk, setShowBulk] = useState(false);
+  const [tableVersion, setTableVersion] = useState(0);
   const [form, setForm] = useState({ employee_id: '', pattern_id: '', shift_type: 'morning', start_time: '', end_time: '' });
   const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState(null);
@@ -267,10 +270,11 @@ export default function ShiftsPage() {
       <div className="hr-tabs">
         <button className={`hr-tab${view === 'calendar' ? ' active' : ''}`} onClick={() => setView('calendar')}>🗓️ ปฏิทิน</button>
         <button className={`hr-tab${view === 'list' ? ' active' : ''}`} onClick={() => setView('list')}>📋 รายการ</button>
+        <button className="hr-btn hr-btn-primary" onClick={() => setShowBulk(true)} style={{ marginLeft: 'auto' }}>👥 จัดกะกลุ่ม</button>
       </div>
 
       {view === 'list' ? (
-        <ResourceTable config={TABLE_CONFIG} />
+        <ResourceTable key={tableVersion} config={TABLE_CONFIG} />
       ) : (
         <div className="hr-card">
           <div className="hr-cal-head" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -406,6 +410,18 @@ export default function ShiftsPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {showBulk && (
+        <BulkShiftModal
+          employees={employees}
+          branches={branches}
+          patterns={patterns}
+          shiftLabels={SHIFT_LABELS}
+          activeBranch={activeBranch}
+          onClose={() => { setShowBulk(false); load(); setTableVersion((v) => v + 1); }}
+          onSaved={(message) => { setShowBulk(false); showToast(message); load(); setTableVersion((v) => v + 1); }}
+        />
       )}
 
       {toast && <div className={`hr-toast ${toast.type}`}>{toast.message}</div>}

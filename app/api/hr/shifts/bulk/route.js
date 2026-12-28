@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireMenu } from '@/lib/hr-access';
 import { supabase } from '@/lib/supabase';
 import { addAuditEntry } from '@/lib/db';
+import { BULK_SHIFT_TYPES } from '@/lib/bulk-shift';
 
 /**
  * POST /api/hr/shifts/bulk — จัดกะทำงานแบบกลุ่ม (หลายคน + ช่วงวันที่)
@@ -30,6 +31,10 @@ export async function POST(request) {
     return NextResponse.json({ error: 'จัดกะได้ไม่เกิน 92 วัน, 500 คน และรวมไม่เกิน 20,000 แถวต่อครั้ง' }, { status: 400 });
   }
 
+  if (!BULK_SHIFT_TYPES.includes(shift_type)) {
+    return NextResponse.json({ error: 'ประเภทกะไม่ถูกต้อง' }, { status: 400 });
+  }
+
   const offSet = new Set((off_days || []).map(Number));
   const rows = [];
 
@@ -38,14 +43,15 @@ export async function POST(request) {
       const dateStr = d.toLocaleDateString('en-CA');
       if (dateStr > end_date) break;
 
-      const isOff = offSet.has(d.getDay());
+      const weeklyOff = offSet.has(d.getDay());
+      const isOff = weeklyOff || shift_type === 'off';
       rows.push({
         employee_id: empId,
         shift_date: dateStr,
         shift_type: isOff ? 'off' : shift_type,
         start_time: isOff ? null : start_time || '08:30',
         end_time: isOff ? null : end_time || '17:30',
-        note: isOff ? 'วันหยุดประจำสัปดาห์' : 'จัดกะแบบกลุ่ม',
+        note: weeklyOff ? 'วันหยุดประจำสัปดาห์' : 'จัดกะแบบกลุ่ม',
       });
     }
   }
