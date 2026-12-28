@@ -4,6 +4,40 @@ import { supabase } from '@/lib/supabase';
 import { addAuditEntry } from '@/lib/db';
 import { getWorkSettingsForEmployee } from '@/lib/work-calendar';
 import { validateClockInput } from '@/lib/clock-policy';
+import { buildUpcomingNotice, addDays, NOTICE_LOOKAHEAD_DAYS } from '@/lib/upcoming-notice';
+
+async function loadUpcomingNotice(employeeId, today) {
+  const from = addDays(today, 1);
+  const to = addDays(today, NOTICE_LOOKAHEAD_DAYS);
+
+  const { data: me, error: meError } = await supabase.from('users').select('branch_id').eq('employee_id', employeeId).maybeSingle();
+  if (meError) throw meError;
+
+  let holidayQuery = supabase.from('holidays').select('holiday_date, name').gte('holiday_date', from).lte('holiday_date', to);
+  holidayQuery = me?.branch_id
+    ? holidayQuery.or(`branch_id.is.null,branch_id.eq.${me.branch_id}`)
+    : holidayQuery.is('branch_id', null);
+
+  const [ws, holidays, shifts, leaves, leaveTypes] = await Promise.all([
+    getWorkSettingsForEmployee(employeeId),
+    holidayQuery,
+    supabase.from('shifts').select('shift_date, shift_type').eq('employee_id', employeeId).gte('shift_date', from).lte('shift_date', to),
+    supabase.from('leave_requests').select('leave_type, start_date, end_date, work_dates, session, status')
+      .eq('employee_id', employeeId).in('status', ['approved', 'pending']).gte('end_date', from).lte('start_date', to),
+    supabase.from('leave_types').select('code, name'),
+  ]);
+  const failed = [holidays, shifts, leaves, leaveTypes].find((r) => r.error);
+  if (failed) throw failed.error;
+
+  return buildUpcomingNotice({
+    today,
+    workDays: ws.work_days.split(',').map(Number),
+    holidays: holidays.data,
+    shifts: shifts.data,
+    leaves: leaves.data,
+    leaveTypeNames: Object.fromEntries(leaveTypes.data.map((t) => [t.code, t.name])),
+  });
+}
 
 /**
  * Haversine formula — คำนวณระยะทางระหว่างพิกัด 2 จุด (เมตร)
@@ -27,6 +61,17 @@ export async function GET(request) {
   if (error) return NextResponse.json({ error }, { status });
 
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Bangkok' });
+
+  // ?notice=1 : ข้อความหลังเช็คเอาท์ ถ้าอ่านไม่สำเร็จให้เงียบไว้ ไม่กระทบการลงเวลา
+  if (new URL(request.url).searchParams.get('notice') === '1') {
+    try {
+      return NextResponse.json({ notice: await loadUpcomingNotice(user.employeeId, today) });
+    } catch (err) {
+      console.error('[upcoming-notice] error:', err.message);
+      return NextResponse.json({ notice: null });
+    }
+  }
+
   const { data } = await supabase
     .from('time_records')
     .select('*')

@@ -493,6 +493,17 @@ function HomeTab({ data, setData, showToast, onNavigateTab, onNavigateSubTab }) 
 
   const clockedIn = !!clockStatus?.clock_in;
   const clockedOut = !!clockStatus?.clock_out;
+
+  const [upcomingNotice, setUpcomingNotice] = useState(null);
+  useEffect(() => {
+    if (!clockedOut) return;
+    let cancelled = false;
+    fetch('/api/me/clock?notice=1', { headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled) setUpcomingNotice(d?.notice || null); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [clockedOut]);
   const attendanceStats = data.attendanceStats || { late: 0, absent: 0 };
   const dateLabel = nowTime.toLocaleDateString('th-TH', {
     weekday: 'short',
@@ -630,6 +641,16 @@ function HomeTab({ data, setData, showToast, onNavigateTab, onNavigateSubTab }) 
                 ออกงาน <strong>{clockStatus.clock_out?.slice(0, 5)} น.</strong>
               </span>
             )}
+          </div>
+        )}
+
+        {clockedOut && upcomingNotice && (
+          <div className="me-clock-notice" role="status">
+            <AppIcon name="alert-triangle" size={18} />
+            <div>
+              <strong>{upcomingNotice.title}</strong>
+              {upcomingNotice.lines.map((line) => <div key={line}>{line}</div>)}
+            </div>
           </div>
         )}
       </section>
