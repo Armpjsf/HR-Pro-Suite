@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createHmac } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -30,6 +32,10 @@ import {
 } from '../lib/commercial-control.js';
 
 const execFileAsync = promisify(execFile);
+
+// ไฟล์เหล่านี้อยู่ในโฟลเดอร์ reports ของ workspace ไม่ได้อยู่ใน repo จึงไม่มีบน CI
+const reportsDir = fileURLToPath(new URL('../../reports/antigravity-nexus/', import.meta.url));
+const needsReports = { skip: !existsSync(reportsDir) && 'needs the workspace reports/antigravity-nexus folder' };
 
 test('TASK-G01 (HR): runTenantProvisioning resumes idempotently after mid-way failure without duplicating records', async () => {
   clearProvisioningStateForTests();
@@ -82,8 +88,8 @@ test('TASK-G01 (HR): runTenantProvisioning resumes idempotently after mid-way fa
   assert.equal(resumedRun.state.createdRecords.demoSeeded, false);
 });
 
-test('TASK-G02 (HR): verifyMigrationLedger detects pending & checksum drift, and planProvenanceBackfill quarantines ambiguous rows', async () => {
-  const migrationsDir = path.resolve('..', 'reports', 'antigravity-nexus', 'migrations');
+test('TASK-G02 (HR): verifyMigrationLedger detects pending & checksum drift, and planProvenanceBackfill quarantines ambiguous rows', needsReports, async () => {
+  const migrationsDir = path.join(reportsDir, 'migrations');
   const files = (await fs.readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
   assert.ok(files.length >= 8, 'Expected 001..008 SQL migration files');
 
@@ -237,16 +243,18 @@ test('TASK-G04 (HR): bounded support access logs redacted audits & tenant exit r
   assert.ok(getImmutableAuditLog('tenant-alpha').some((e) => e.action === 'TENANT_EXIT_EXPORT_INITIATED'));
 });
 
-test('TASK-H02 & TASK-H03 (HR): capacity benchmark runs cleanly & commercial control separates platform issuer and rejects tenant admins', async () => {
-  clearCommercialControlForTests();
-
-  const benchPath = path.resolve('..', 'reports', 'antigravity-nexus', 'benchmarks', 'capacity-benchmark.mjs');
+test('TASK-H02 (HR): capacity benchmark runs cleanly', needsReports, async () => {
+  const benchPath = path.join(reportsDir, 'benchmarks', 'capacity-benchmark.mjs');
   const { stdout } = await execFileAsync(process.execPath, [benchPath]);
   const parsed = JSON.parse(stdout);
   assert.ok(parsed.benchmarks.concurrentQuotaReservation.opsPerSec > 0);
   assert.ok(parsed.benchmarks.outboxInboxHmacAndDedup.opsPerSec > 0);
   assert.ok(parsed.benchmarks.payrollImport100LinesReconcile.p95Ms >= 0);
   assert.equal(parsed.benchmarks.wmsSkuMutexContention.finalStock, 250);
+});
+
+test('TASK-H03 (HR): commercial control separates platform issuer and rejects tenant admins', async () => {
+  clearCommercialControlForTests();
 
   const contract = { contractId: 'CTR-ALPHA-1', tenantId: 'tenant-alpha', packageCode: 'FULL_SUITE', currency: 'THB' };
   const platformVendor = {

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -50,14 +51,17 @@ test('HR checks source identity, verification month and fresh amounts before cla
   }
 });
 
-test('TMS payment claims are atomic, scoped and exclusive; source revisions advance only on income changes', async () => {
+// migration นี้อยู่ใน repo ข้างเคียง (nexus-tms-core) ซึ่งไม่มีบน CI
+const tmsMigration = new URL('../../nexus-tms-core/supabase/migrations/202611180001_driver_earning_lines.sql', import.meta.url);
+
+test('TMS payment claims are atomic, scoped and exclusive; source revisions advance only on income changes', { skip: !existsSync(tmsMigration) && 'needs the sibling nexus-tms-core checkout' }, async () => {
   const db = new PGlite();
   try {
     await db.exec(`create role anon;create role authenticated;create role service_role;
       create table "Jobs_Main" ("Job_ID" text primary key,"Driver_ID" text,"Sub_ID" text,"Branch_ID" text,
       "Cost_Driver_Total" numeric,"Cost_Driver_Extra" numeric,"Driver_Payment_ID" text,"Job_Status" text,"Remark" text);
       insert into "Jobs_Main" values ('J1','D1',null,'B1',1000,250,null,'Verified',null),('J2','D1',null,'B1',900,0,'PAY1','Verified',null);`);
-    await db.exec(await fs.readFile(new URL('../../nexus-tms-core/supabase/migrations/202611180001_driver_earning_lines.sql', import.meta.url), 'utf8'));
+    await db.exec(await fs.readFile(tmsMigration, 'utf8'));
     await db.exec(`update "Jobs_Main" set "Verified_At"='2026-11-01T00:00:00Z';`);
     const revision = async () => (await db.query('select "Driver_Earning_Revision" as rev from "Jobs_Main" where "Job_ID"=$1', ['J1'])).rows[0].rev;
     const rev = await revision();
